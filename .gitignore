@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+.venv/
+
+# LaTeX auxiliary files
+pytorch/*/report/build/
+
+# Datasets and trained models
+data/
+*.pt
+*.pth
