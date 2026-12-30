@@ -62,11 +62,21 @@ The data are 200 points on the line $y = 3x + 2$, with noise. The three fits use
 
 Time of the product of two `[n, n]` matrices, on a GTX 1660 Ti Max-Q:
 
-TIMING_TABLE
+| $n$ | CPU (ms) | GPU (ms) |
+| --- | --- | --- |
+| 32 | 0.004 | 0.110 |
+| 64 | 0.027 | 0.092 |
+| 128 | 0.045 | 0.140 |
+| 256 | 0.139 | 0.116 |
+| 512 | 0.931 | 0.271 |
+| 1,024 | 7.372 | 1.517 |
+| 2,048 | 66.101 | 12.126 |
+| 4,096 | 541.732 | 72.969 |
 
 ![Time of a matrix product on CPU and GPU, by matrix size](output/matmul_time.png)
 
-TIMING_TEXT
+- **The CPU is faster for small matrices, up to 128.** Starting work on the GPU takes longer than the product itself.
+- **From 256 on, the GPU is faster.** At 4,096, it takes 73 ms instead of 542 ms, about 7 times less.
 
 ### A silent mistake
 

@@ -32,7 +32,7 @@ pdflatex --disable-installer -aux-directory=build report.tex
 
 Both options exist only in MiKTeX. With TeX Live, leave them out. `--disable-installer` stops MiKTeX from trying to install packages during the build, which can make it wait forever. If a package is missing, install it first, with `mpm --install=NAME`. The look of the report comes from `academic-reports.sty`, in the same folder.
 
-### Using my own photos
+### Using your own photos
 
 Create one folder per category, with at least 50 photos in each if possible, and pass the folder that contains them:
 
