@@ -1,0 +1,63 @@
+# Text: Arial, formulas included
+font.family: Arial, DejaVu Sans
+font.size: 17
+axes.titlesize: medium
+axes.labelsize: medium
+xtick.labelsize: small
+ytick.labelsize: small
+legend.fontsize: small
+mathtext.fontset: custom
+mathtext.rm: Arial
+mathtext.it: Arial:italic
+mathtext.bf: Arial:bold
+mathtext.fallback: stix
+axes.formatter.use_mathtext: True
+axes.formatter.limits: -4, 5
+
+# Figure (constrained layout replaces tight_layout)
+figure.figsize: 5.0, 3.8
+figure.constrained_layout.use: True
+figure.dpi: 110
+image.cmap: viridis
+
+# Closed frame, ticks inside, no grid
+axes.linewidth: 1.2
+axes.titlepad: 9
+axes.axisbelow: True
+xtick.direction: in
+ytick.direction: in
+xtick.top: True
+ytick.right: True
+xtick.minor.visible: True
+ytick.minor.visible: True
+xtick.major.size: 6
+ytick.major.size: 6
+xtick.minor.size: 3
+ytick.minor.size: 3
+xtick.major.width: 1.2
+ytick.major.width: 1.2
+xtick.minor.width: 0.9
+ytick.minor.width: 0.9
+xtick.major.pad: 6
+ytick.major.pad: 5
+
+# Legend (the samples are long enough to show the line style)
+legend.frameon: False
+legend.handlelength: 3.0
+legend.handletextpad: 0.5
+legend.labelspacing: 0.35
+legend.columnspacing: 1.2
+
+# Lines
+lines.linewidth: 3.0
+lines.markersize: 9.5
+
+# Output: savefig("name") writes a vector PDF, with the fonts embedded as TrueType
+savefig.format: pdf
+savefig.dpi: 600
+pdf.fonttype: 42
+ps.fonttype: 42
+svg.fonttype: path
+
+# Colors and line styles. The order was checked for color blindness: check it again after a change.
+axes.prop_cycle: cycler('color', ['000000', 'c8102e', '1f5fbf', 'd98a00', '008f7a', '8a4fa3']) + cycler('linestyle', ['-', (0, (4, 1.5)), (0, (5, 1.5, 1, 1.5)), (0, (1, 1)), (0, (5, 1.2, 1, 1.2, 1, 1.2)), (0, (2, 1))])

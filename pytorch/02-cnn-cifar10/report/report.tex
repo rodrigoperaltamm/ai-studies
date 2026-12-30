@@ -1,0 +1,497 @@
+% Report of exercise 02. The numbers come from ../output/results.json and
+% ../output/history.csv, and from runs with seeds 1 and 2.
+%
+% Build, from this folder (twice, to resolve the references):
+%   pdflatex -aux-directory=build report.tex
+
+\documentclass[11pt,a4paper]{article}
+\usepackage{academic-reports}
+
+\graphicspath{{../output/}}
+
+% Let figures share pages with the text, instead of moving to pages of their own.
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.85}
+
+\DeclareMathOperator{\ReLU}{ReLU}
+\newcommand{\mlp}{\texttt{mlp}}
+\newcommand{\cnn}{\texttt{cnn}}
+\newcommand{\cnnreg}{\texttt{cnn-regularized}}
+
+\title{Convolutional networks on CIFAR-10}
+\subtitle{AI Studies, PyTorch exercise 02}
+\author{Rodrigo Peralta M.~Moreira, PhD}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Three networks learn to classify small color photos into ten categories. A fully
+connected network, like the one of exercise 01, reaches 55.19\% test accuracy. A
+convolutional network with 5.5 times fewer parameters reaches 84.56\%, but it
+memorizes the training images. Data augmentation and dropout reduce this
+overfitting, and raise the test accuracy to 86.89\%. The order of the three
+networks is the same with other random seeds. This report presents the problem,
+the theory behind convolutions and regularization, and the results, with
+examples of what the best network gets right and wrong.
+\end{abstract}
+
+\section{Case study}
+
+\subsection{The problem}
+
+Exercise 01 classified handwritten digits, which are centered, in grayscale and
+on an empty background. Photos are much harder (Figure~\ref{fig:samples}). The
+same object appears in different positions, sizes, colors and angles, and the
+background changes too. Two images of the same class can have almost no pixel in
+common.
+
+The network of exercise 01 treats each pixel as an independent input, and ignores
+which ones are neighbors. This study asks two questions:
+\begin{enumerate}
+  \item How much does a network gain when its structure is made for images?
+  \item How can it learn what is general, instead of memorizing the training
+    images?
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{samples.pdf}
+  \caption{The first four test images of each class.}
+  \label{fig:samples}
+\end{figure}
+
+\subsection{The data}
+
+CIFAR-10~\cite{krizhevsky2009} has 60,000 color photos in ten classes, with 6,000
+images of each. They are small, with $32 \times 32$ pixels and three color
+channels, which gives $3 \times 32 \times 32 = 3{,}072$ values per image.
+Table~\ref{tab:data} shows how they are divided in this study.
+
+\begin{table}[htbp]
+  \centering
+  \caption{How the images are divided.}
+  \label{tab:data}
+  \begin{tabular}{lrl}
+    \toprule
+    Part & Images & Purpose \\
+    \midrule
+    Training   & 45,000 & Adjust the parameters of the networks \\
+    Validation &  5,000 & Follow the progress after each epoch \\
+    Test       & 10,000 & Measure the final result, with images never seen before \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{What is a good result?}
+
+The measure is again the accuracy, the fraction of the test images that receive
+the correct class. The test has 1,000 images of each class, so always giving the
+same answer would be right 10\% of the time. Table~\ref{tab:reference} compares
+this study with published values. ResNet-20 has about as many parameters as the
+convolutional network of this study, but it is deeper and was trained for much
+longer. The human value comes from one person who classified 400 images.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Reference values for the test accuracy.}
+  \label{tab:reference}
+  \begin{tabular}{lrr}
+    \toprule
+    Method & Parameters & Test accuracy \\
+    \midrule
+    Always the same answer & -- & 10.00\% \\
+    ResNet-20 \cite{he2016}  & 0.27 million & 91.25\% \\
+    ResNet-110, best of 5 runs \cite{he2016} & 1.7 million & 93.57\% \\
+    One person \cite{karpathy2011} & -- & about 94\% \\
+    \midrule
+    This study, \mlp    & 1.71 million & 55.19\% \\
+    This study, \cnn    & 0.31 million & 84.56\% \\
+    This study, \cnnreg & 0.31 million & 86.89\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Method}
+
+\subsection{The three experiments}
+
+Each experiment builds on the previous one:
+\begin{itemize}
+  \item \textbf{\mlp{}} is the baseline: a fully connected network, as in
+    exercise 01, with hidden layers of 512 and 256 units.
+  \item \textbf{\cnn{}} replaces the hidden layers with three convolutional
+    blocks.
+  \item \textbf{\cnnreg{}} is the same network, trained with data augmentation
+    and dropout.
+\end{itemize}
+
+\subsection{Convolution}
+
+A convolution~\cite{goodfellow2016} computes each output value from a small neighborhood of the input,
+with the same weights $w$ at every position $(i, j)$:
+\begin{equation}
+  y_{c,i,j} = \sum_{c'} \sum_{m,n} w_{c,c',m,n}\, x_{c',\,i+m,\,j+n}.
+  \label{eq:convolution}
+\end{equation}
+Here $c'$ is a channel of the input, such as a color, and $c$ is a channel of the
+output, called a \emph{feature map}. In this study, $m$ and $n$ cover
+$3 \times 3$ pixels. Three properties follow:
+\begin{itemize}
+  \item \textbf{Fewer parameters.} The first layer turns 3 channels into 32
+    feature maps with $3 \times 32 \times 3 \times 3 = 864$ weights. A fully
+    connected layer between the same sizes would need about 100 million.
+  \item \textbf{Equivariance.} Away from the borders, if the input shifts, the
+    feature maps shift with it. A pattern learned in one place is detected in the
+    others.
+  \item \textbf{Local view.} One layer only sees details. The larger patterns
+    come from placing several layers in sequence.
+\end{itemize}
+
+These are assumptions about images, built into the network. They limit what it
+can represent, but in a direction that fits the data.
+
+Backpropagation works as in exercise 01, with one difference. If $\delta$ is the
+gradient of the loss with respect to $y$, each weight receives the sum of the
+contributions of all the positions where it was used:
+\begin{equation}
+  \frac{\partial L}{\partial w_{c,c',m,n}}
+    = \sum_{i,j} \delta_{c,i,j}\, x_{c',\,i+m,\,j+n}.
+  \label{eq:gradient}
+\end{equation}
+A single image therefore teaches the same filter many times.
+
+\subsection{Convolutional network}
+
+Each block has two convolutions, both followed by batch normalization and by the
+function $\ReLU(a) = \max(0, a)$. The block ends with \emph{max pooling}, which
+keeps the highest of each $2 \times 2$ values, and so halves the height and the
+width. A linear layer turns the last feature maps into one score per class
+(Table~\ref{tab:parameters}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Layers of the convolutional network. The receptive field is the region
+    of the image that can affect one value of the output.}
+  \label{tab:parameters}
+  \begin{tabular}{lcrr}
+    \toprule
+    Layer & Output & Receptive field & Parameters \\
+    \midrule
+    Block 1 & $32 \times 16 \times 16$ & $6 \times 6$   &  10,208 \\
+    Block 2 & $64 \times 8 \times 8$   & $16 \times 16$ &  55,552 \\
+    Block 3 & $128 \times 4 \times 4$  & $36 \times 36$ & 221,696 \\
+    Linear  & 10                       & whole image    &  20,490 \\
+    \midrule
+    Total   &                          &                & 307,946 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The receptive field grows with each block. The first one can only find small
+details, such as edges and colors, and the last one can combine them into parts
+of objects. The \mlp{} has 1,707,274 parameters, and 92\% of them are in its
+first layer, which connects every value of the image to every unit.
+
+\emph{Batch normalization}~\cite{ioffe2015} keeps the values inside the network in
+a stable range, which makes the training faster. For each channel, it subtracts
+the mean $\mu_B$ of the batch and divides by its standard deviation $\sigma_B$.
+Then it applies a scale $\gamma$ and a shift $\beta$, which are learned:
+\begin{equation}
+  \hat{a} = \gamma\, \frac{a - \mu_B}{\sqrt{\sigma_B^2 + \epsilon}} + \beta.
+  \label{eq:batchnorm}
+\end{equation}
+
+\subsection{Regularization}
+
+The goal is to be right on new images, but the training only lowers the loss on
+known ones. The difference between the two results is the \emph{generalization
+gap}, and a large gap means overfitting. The third experiment reduces it in two
+ways:
+\begin{itemize}
+  \item \textbf{Data augmentation} adds knowledge: a flipped or slightly shifted
+    cat is still a cat. Each time an image is used, it is flipped with a
+    probability of 50\%, and shifted by up to 4 pixels in each direction
+    (Figure~\ref{fig:augmentation}).
+  \item \textbf{Dropout}~\cite{srivastava2014} sets each input of the last layer
+    to zero with probability $q = 0.3$, and divides the others by $1 - q$, so that
+    the expected value stays the same. The network cannot rely on a single
+    feature. After the training, dropout is turned off.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{augmentation.pdf}
+  \caption{Three training images (first column) and seven random versions of
+    each. The empty borders are filled with a reflection of the image.}
+  \label{fig:augmentation}
+\end{figure}
+
+\subsection{Training}
+
+The loss is the cross-entropy, as in exercise 01: $L = -\log p_y$, where $p_y$ is
+the probability of the correct class. The optimizer is
+Adam~\cite{kingma2015}. It keeps moving averages of the gradient, $\hat{m}$, and
+of its square, $\hat{v}$, and gives each parameter its own step size:
+\begin{equation}
+  \theta \leftarrow \theta - \eta_t\, \frac{\hat{m}}{\sqrt{\hat{v}} + \epsilon},
+  \qquad
+  \eta_t = \frac{\eta_0}{2} \left( 1 + \cos \frac{\pi t}{T} \right).
+  \label{eq:adam}
+\end{equation}
+The learning rate $\eta_t$ starts at $\eta_0 = 0.001$ and decreases after each
+epoch $t$, along half a cosine: large steps first, and fine adjustments at the
+end. The three networks use the same settings, with batches of 128 images and
+$T = 15$ epochs.
+
+\section{Results}
+
+Except where another seed is mentioned, the results are from the run with random
+seed 0, the default. For all three networks, it was the worst of the three seeds
+(Section~\ref{sec:seeds}).
+
+\subsection{Comparison of the networks}
+
+Table~\ref{tab:results} answers both questions. The training accuracy is measured
+after the training, on the original images and without dropout, so it can be
+compared with the test accuracy.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Final results. The gap is the difference between the training and the
+    test accuracy, in percentage points.}
+  \label{tab:results}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    & & \multicolumn{2}{c}{Accuracy} & & \\
+    \cmidrule(lr){3-4}
+    Experiment & Parameters & Training & Test & Gap & Test loss \\
+    \midrule
+    \mlp    & 1,707,274 &  92.82\% & 55.19\% & 37.6 & 1.648 \\
+    \cnn    &   307,946 & 100.00\% & 84.56\% & 15.4 & 0.566 \\
+    \cnnreg &   307,946 &  91.17\% & 86.89\% &  4.3 & 0.382 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Structure matters more than size.} The \cnn{} gains 29 points over
+    the \mlp{}, with 5.5 times fewer parameters.
+  \item \textbf{Regularization trades training accuracy for test accuracy.} The
+    network now gets 9\% of the training images wrong, but its test mistakes fall
+    from 1,544 to 1,311.
+  \item \textbf{The better networks take longer.} On a GTX 1660 Ti Max-Q, the
+    \mlp{} trains in 12 seconds, and the other two in about 83. Convolutions have
+    few weights, but use each one many times.
+\end{itemize}
+
+\subsection{Training}
+
+The losses show three different behaviors (Figure~\ref{fig:losses}):
+\begin{itemize}
+  \item \textbf{The \mlp{} overfits early.} Its validation loss is lowest at epoch
+    6, and rises afterwards, while the training loss keeps falling.
+  \item \textbf{The \cnn{} runs out of things to learn.} It gets every training
+    image right, and its training loss falls to 0.007. As shown in exercise 01,
+    the gradient starts from the prediction error, so it almost vanishes. The
+    validation loss stays near 0.57.
+  \item \textbf{With regularization, the two losses fall together.} They end at
+    0.342 and 0.378. In the first epochs the training loss is even the higher one,
+    partly because it is measured on changed images and with dropout.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{losses.pdf}
+  \caption{Training and validation losses after each epoch.}
+  \label{fig:losses}
+\end{figure}
+
+Loss and accuracy can disagree. From epoch 6 to 15, the validation loss of the
+\mlp{} rises from 1.40 to 1.68, but its accuracy also rises, from 53.5\% to
+55.6\% (Figure~\ref{fig:accuracy}). The accuracy only counts whether the highest
+score is the right one. The loss also penalizes confidence in wrong answers,
+which grows as the network overfits.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.62\linewidth]{accuracy.pdf}
+  \caption{Validation accuracy after each epoch.}
+  \label{fig:accuracy}
+\end{figure}
+
+\subsection{Variation between runs}
+\label{sec:seeds}
+
+Table~\ref{tab:seeds} repeats the three experiments with other random seeds. The
+seed changes the initial weights, the order of the images, the augmentation and
+the dropout, but not which images are used for validation.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Test accuracy and test loss with three random seeds.}
+  \label{tab:seeds}
+  \begin{tabular}{ccccccc}
+    \toprule
+    & \multicolumn{2}{c}{\mlp} & \multicolumn{2}{c}{\cnn} & \multicolumn{2}{c}{\cnnreg} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+    Seed & Accuracy & Loss & Accuracy & Loss & Accuracy & Loss \\
+    \midrule
+    0 & 55.19\% & 1.648 & 84.56\% & 0.566 & 86.89\% & 0.382 \\
+    1 & 56.57\% & 1.612 & 84.87\% & 0.559 & 87.11\% & 0.380 \\
+    2 & 55.86\% & 1.615 & 85.00\% & 0.565 & 87.55\% & 0.373 \\
+    \midrule
+    Mean & 55.87\% & 1.625 & 84.81\% & 0.564 & 87.18\% & 0.378 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{The gain from regularization is consistent.} It is between 2.2 and
+    2.6 points with every seed, while the accuracy of each convolutional network
+    varies by less than 0.7 points.
+  \item \textbf{The same seed does not repeat exactly.} Some GPU operations are not
+    deterministic. A second run with seed 0 gave the same \mlp{}, but 84.73\% for
+    the \cnn{} and 87.09\% for the \cnnreg{}. Differences of a few tenths of a
+    point should not be taken seriously.
+\end{itemize}
+
+\subsection{Results for each class}
+
+The convolutional networks are better than the \mlp{} in every class
+(Figure~\ref{fig:classes}). Deer, dog, bird and cat, the four hardest classes for
+the \mlp{}, gain the most: between 33 and 39 points with the \cnnreg{}. The best
+class is automobile (95.4\%), and the worst is cat (72.0\%), which is the hardest
+one for all three networks.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.66\linewidth]{classes.pdf}
+  \caption{Test accuracy for each class.}
+  \label{fig:classes}
+\end{figure}
+
+Figure~\ref{fig:confusion} shows which classes the \cnnreg{} mistakes for which.
+The mistakes make sense:
+\begin{itemize}
+  \item \textbf{Cats and dogs} are confused with each other 224 times, 17\% of all
+    the mistakes. The next pair, automobile and truck, has 75.
+  \item \textbf{Animals and vehicles} are seldom confused: only 206 of the 1,311
+    mistakes cross from one group to the other.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.62\linewidth]{confusion.pdf}
+  \caption{Confusion matrix of the \cnnreg{}. The diagonal has the correct
+    predictions, and the color shows only the mistakes.}
+  \label{fig:confusion}
+\end{figure}
+
+\subsection{Examples of predictions}
+
+Figure~\ref{fig:predictions} shows what the \cnnreg{} answers for 12 test images.
+As in exercise 01, they were chosen by a rule: the first six images of the test,
+and the six with the lowest confidence, which is the probability of the predicted
+class.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{predictions.pdf}
+  \caption{Predictions for the first six test images (top) and for the six with
+    the lowest confidence (bottom). Above each image are the correct class, and
+    the predicted one with its confidence. The bars show the probability of each
+    class, and the black bar is the correct one.}
+  \label{fig:predictions}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Five of the first six are correct}, all with more than 90\%
+    confidence. In the wrong one, an airplane taken for a ship, the confidence is
+    lower (68.9\%), and the correct class comes second.
+  \item \textbf{The six difficult images are all wrong.} The probability is spread
+    over many classes, and no answer has more than 25\%. The images are unusual:
+    a cat held in a hand, or a ship seen from the front.
+\end{itemize}
+
+\subsection{Confident mistakes}
+
+The wrong answers in Figure~\ref{fig:mistakes} have more than 99\% confidence, so
+the confidence does not reveal every mistake. Some of them are reasonable: an
+airplane on the water is taken for a ship, and a white van for an automobile.
+
+The first image is a different case. It shows a green frog, but its label in the
+dataset is \emph{cat}, so the network is right and the label is wrong. This is a
+known problem. A study of the test images found 54 wrong labels in
+CIFAR-10~\cite{northcutt2021}, which is 0.54\% of the test. This is small compared
+with the 13\% of mistakes of this network, but it matters when networks with a very
+high accuracy are compared.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{mistakes.pdf}
+  \caption{The 12 wrong predictions of the \cnnreg{} with the highest confidence.
+    Above each image are the class in the dataset, and the predicted one with its
+    confidence.}
+  \label{fig:mistakes}
+\end{figure}
+
+\section{Limits}
+
+\begin{itemize}
+  \item Augmentation and dropout were added together, so these results do not say
+    how much each one helps.
+  \item The settings were not tuned. The validation loss of the \cnnreg{} was still
+    close to its lowest value at epoch 15, so a longer training may help.
+  \item All the seeds use the same validation images, so the variation caused by
+    this choice is not measured.
+  \item The networks learn only from these 45,000 small images. Exercise 04 starts
+    from a network already trained on a much larger dataset.
+\end{itemize}
+
+\begin{thebibliography}{9}
+  \bibitem{krizhevsky2009}
+    A.~Krizhevsky.
+    \emph{Learning multiple layers of features from tiny images}.
+    Technical report, 2009.
+    \url{https://www.cs.toronto.edu/~kriz/cifar.html}
+  \bibitem{he2016}
+    K.~He, X.~Zhang, S.~Ren and J.~Sun.
+    Deep residual learning for image recognition.
+    \emph{IEEE Conference on Computer Vision and Pattern Recognition}, 2016.
+    \url{https://arxiv.org/abs/1512.03385}
+  \bibitem{karpathy2011}
+    A.~Karpathy.
+    \emph{Lessons learned from manually classifying CIFAR-10}. 2011.
+    \url{http://karpathy.github.io/2011/04/27/manually-classifying-cifar10/}
+  \bibitem{ioffe2015}
+    S.~Ioffe and C.~Szegedy.
+    Batch normalization: accelerating deep network training by reducing internal
+    covariate shift.
+    \emph{International Conference on Machine Learning}, 2015.
+    \url{https://arxiv.org/abs/1502.03167}
+  \bibitem{srivastava2014}
+    N.~Srivastava, G.~Hinton, A.~Krizhevsky, I.~Sutskever and R.~Salakhutdinov.
+    Dropout: a simple way to prevent neural networks from overfitting.
+    \emph{Journal of Machine Learning Research}, 15, 1929--1958, 2014.
+    \url{https://jmlr.org/papers/v15/srivastava14a.html}
+  \bibitem{kingma2015}
+    D.~P.~Kingma and J.~Ba.
+    Adam: a method for stochastic optimization.
+    \emph{International Conference on Learning Representations}, 2015.
+    \url{https://arxiv.org/abs/1412.6980}
+  \bibitem{northcutt2021}
+    C.~G.~Northcutt, A.~Athalye and J.~Mueller.
+    Pervasive label errors in test sets destabilize machine learning benchmarks.
+    \emph{NeurIPS Datasets and Benchmarks}, 2021.
+    \url{https://arxiv.org/abs/2103.14749}
+  \bibitem{goodfellow2016}
+    I.~Goodfellow, Y.~Bengio and A.~Courville.
+    \emph{Deep Learning}, chapters 7 and 9. MIT Press, 2016.
+    \url{https://www.deeplearningbook.org/}
+\end{thebibliography}
+
+\end{document}

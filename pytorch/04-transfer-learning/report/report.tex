@@ -1,0 +1,439 @@
+% Report of exercise 04. The numbers come from ../output/results.json and
+% ../output/history.csv, and from runs with seeds 1 and 2.
+%
+% Build, from this folder (twice, to resolve the references):
+%   pdflatex --disable-installer -aux-directory=build report.tex
+
+\documentclass[11pt,a4paper]{article}
+\usepackage{academic-reports}
+
+\graphicspath{{../output/}}
+
+\DeclareMathOperator{\softmax}{softmax}
+\newcommand{\scratch}{\texttt{scratch}}
+\newcommand{\features}{\texttt{features}}
+\newcommand{\finetuning}{\texttt{fine-tuning}}
+
+\title{Transfer learning with a pretrained network}
+\subtitle{AI Studies, PyTorch exercise 04}
+\author{Rodrigo Peralta M.~Moreira, PhD}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A network with 11 million parameters learns to tell ants from bees with only 238
+training photos. Starting from random weights, it reaches 64\% test accuracy.
+Starting from weights learned on ImageNet, a much larger dataset, it reaches 94\%
+when only its last layer is trained, and 95\% when all the layers are. The large
+advantage of the pretrained weights appears with every random seed, but the small
+difference between the two ways of using them does not. This report presents the
+problem, the theory and the results: why the method works, how many photos it
+needs, and which photos it gets wrong. It also shows that this problem is easier
+than it looks, because the original network already knows ants and bees.
+\end{abstract}
+
+\section{Case study}
+
+\subsection{The problem}
+
+The networks of exercises 01 and 02 learned from tens of thousands of images.
+Most practical problems have far fewer: collecting and labeling photos is slow and
+expensive. With a few hundred examples, a large network can memorize all of them
+without learning anything general.
+
+\emph{Transfer learning} starts from a network that was already trained on a large
+problem, and adapts it to a small one. This study asks three questions:
+\begin{enumerate}
+  \item How much do the pretrained weights help, when the network is the same?
+  \item Is it better to adapt the whole network, or only its last layer?
+  \item How many photos are needed?
+\end{enumerate}
+
+\subsection{The data}
+
+The problem is to tell ants from bees in 397 color photos, which come with a
+PyTorch tutorial~\cite{chilamkurthy}. They are divided at random
+(Table~\ref{tab:data}). The photos are not shown in this report, because their
+licenses are unknown.
+
+\begin{table}[htbp]
+  \centering
+  \caption{How the photos are divided, with random seed 0.}
+  \label{tab:data}
+  \begin{tabular}{lrrrl}
+    \toprule
+    Part & Ants & Bees & Total & Purpose \\
+    \midrule
+    Training   & 110 & 128 & 238 & Adjust the parameters of the networks \\
+    Validation &  27 &  32 &  59 & Choose the best epoch and the best model \\
+    Test       &  56 &  44 & 100 & Measure the final result \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{What is a good result?}
+
+The measure is the accuracy, the fraction of the test photos that receive the
+correct category. There are two references (Table~\ref{tab:reference}). The low one
+is to always answer ``ant'', which is right 56\% of the time. The high one is the
+original network, exactly as it was downloaded. Ants and bees are two of the 1,000
+categories that it already knows, so it is enough to compare its scores for these
+two.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Test accuracy of this study and of the two references.}
+  \label{tab:reference}
+  \begin{tabular}{lrr}
+    \toprule
+    Method & Trained parameters & Test accuracy \\
+    \midrule
+    Always ``ant''                & --         & 56\% \\
+    Original network, no training & 0          & 97\% \\
+    \midrule
+    This study, \scratch    & 11,177,538 & 64\% \\
+    This study, \features   & 1,026      & 94\% \\
+    This study, \finetuning & 11,177,538 & 95\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+None of the three experiments beats the original network. In a real problem this
+reference would not exist, because the categories would be new. Here it shows how
+favorable the conditions of the study are (Section~\ref{sec:limits}).
+
+\section{Method}
+
+\subsection{The network}
+
+ResNet-18~\cite{he2016} is a convolutional network, like the one of exercise 02,
+but deeper: it has 18 layers with weights, not counting a few auxiliary ones. Deep
+networks are hard to train, because the gradient has to cross all the layers.
+ResNet solves this with \emph{residual connections}. Each block learns a
+correction $F$, which is added to its input:
+\begin{equation}
+  y = x + F(x).
+  \label{eq:residual}
+\end{equation}
+The derivative of $y$ with respect to $x$ includes the identity, so the gradient
+always has a direct path to the first layers.
+
+Table~\ref{tab:parameters} shows its parts. Each stage has two blocks, and stages 2
+to 4 halve the height and the width of the feature maps. At the end, the average of
+each of the 512 maps gives one number. The only change made in this study is in the
+last layer: the original has 1,000 outputs, and the new one has two.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parts of the ResNet-18, for photos of $224 \times 224$ pixels.}
+  \label{tab:parameters}
+  \begin{tabular}{lcr}
+    \toprule
+    Part & Output & Parameters \\
+    \midrule
+    First convolution and pooling & $64 \times 56 \times 56$  &      9,536 \\
+    Stage 1                       & $64 \times 56 \times 56$  &    147,968 \\
+    Stage 2                       & $128 \times 28 \times 28$ &    525,568 \\
+    Stage 3                       & $256 \times 14 \times 14$ &  2,099,712 \\
+    Stage 4                       & $512 \times 7 \times 7$   &  8,393,728 \\
+    Average of each map           & 512                       &          0 \\
+    New last layer                & 2                         &      1,026 \\
+    \midrule
+    Total                         &                           & 11,177,538 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Transferring what was learned}
+
+The network can be seen as two parts. The first, $f$, turns a photo $x$ into 512
+numbers, its \emph{features}. The last layer turns them into the probability of
+each category:
+\begin{equation}
+  h = f(x) \in \mathbb{R}^{512}, \qquad p = \softmax(W h + b).
+  \label{eq:transfer}
+\end{equation}
+
+The pretrained $f$ comes from ImageNet~\cite{russakovsky2015}, with more than a
+million photos. Transfer learning keeps it, and learns a new $W$ and $b$. This
+works if the features that were useful for the first problem are also useful for the
+second. The first layers usually find general patterns, such as edges and textures,
+and the last ones are more specific to the original
+problem~\cite{yosinski2014}. Networks that are better on ImageNet also tend to
+transfer better~\cite{kornblith2019}.
+
+\subsection{The three experiments}
+
+The three experiments use the same network, and differ in where it starts and in
+what is trained:
+\begin{itemize}
+  \item \textbf{\scratch{}} starts from random weights and trains everything. It has
+    to learn what an edge, a texture and an insect are from the same 238 photos.
+  \item \textbf{\features{}} starts from the pretrained weights and trains only the
+    last layer, with $512 \times 2 + 2 = 1{,}026$ parameters. As $f$ is fixed, this
+    is logistic regression. Its loss is convex, so there are no bad local minima.
+  \item \textbf{\finetuning{}} starts from the pretrained weights and trains
+    everything. It can adapt more, but it can also overfit, with about 47,000
+    parameters for each photo.
+\end{itemize}
+
+\subsection{Preparing the photos}
+
+The pretrained weights expect photos like the ones they learned from. Each photo is
+therefore resized, cropped to $224 \times 224$ pixels and normalized with the mean
+and the standard deviation used on ImageNet. For the training, the crop is random,
+with 50\% to 100\% of the area of the photo, and half of the photos are flipped.
+This is the data augmentation of exercise 02.
+
+\subsection{Training}
+
+The loss is the cross-entropy and the optimizer is Adam~\cite{kingma2015}, as in
+exercise 02. Each experiment has 8 epochs, with batches of 16 photos: only 15
+updates per epoch, and 120 in total. Three details matter here:
+\begin{itemize}
+  \item \textbf{Learning rate.} It is 0.001 for \scratch{} and \features{}, and 10
+    times smaller for \finetuning{}. Large updates would destroy what the weights
+    already know.
+  \item \textbf{Batch normalization.} In training mode, these layers update their
+    averages even when their weights are frozen. In \features{}, they are kept in
+    evaluation mode, so that $f$ really does not change.
+  \item \textbf{Best epoch.} The final weights are the ones with the lowest
+    validation loss, which are not always the last ones.
+\end{itemize}
+
+\section{Results}
+
+Except where another seed is mentioned, the results are from the run with random
+seed 0, the default.
+
+\subsection{Comparison of the experiments}
+
+Table~\ref{tab:results} answers the first question: with the same network and the
+same photos, the pretrained weights are worth about 30 points.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Final results, with the weights of the best epoch. The training accuracy
+    is measured without random changes to the photos.}
+  \label{tab:results}
+  \begin{tabular}{lrcrrr}
+    \toprule
+    & & & \multicolumn{2}{c}{Accuracy} & \\
+    \cmidrule(lr){4-5}
+    Experiment & Trained parameters & Best epoch & Training & Test & Test loss \\
+    \midrule
+    \scratch    & 11,177,538 & 5 &  78.6\% & 64\% & 0.640 \\
+    \features   &      1,026 & 8 &  98.3\% & 94\% & 0.169 \\
+    \finetuning & 11,177,538 & 5 & 100.0\% & 95\% & 0.203 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Training 1,026 parameters is enough.} Adapting the other 11 million
+    changes the result by a single photo.
+  \item \textbf{Accuracy and loss disagree.} \finetuning{} has one mistake fewer than
+    \features{}, but a higher test loss. As in exercise 02, the loss also penalizes
+    confidence in wrong answers.
+\end{itemize}
+
+\subsection{Training}
+
+The losses show three different behaviors (Figure~\ref{fig:training}):
+\begin{itemize}
+  \item \textbf{\scratch{} learns very little.} Its best validation loss, 0.661, is
+    close to $\log 2 \approx 0.693$, the loss of a blind guess between two
+    categories. The value of 9.9 after the first epoch probably comes from batch
+    normalization. The averages used for the evaluation start from arbitrary values
+    and move 10\% at each update, so after 15 updates these values still weigh
+    $0.9^{15} \approx 21\%$.
+  \item \textbf{\features{} improves steadily.} Its two losses stay close together,
+    and both were still falling at epoch 8.
+  \item \textbf{\finetuning{} shows the first signs of overfitting.} From epoch 2 to
+    8, the training loss falls 8 times, while the validation loss moves between 0.09
+    and 0.23 without a clear direction.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{training.pdf}
+  \caption{Training and validation losses after each epoch, on a logarithmic scale.}
+  \label{fig:training}
+\end{figure}
+
+\subsection{Variation between runs}
+\label{sec:seeds}
+
+Table~\ref{tab:seeds} repeats the study with other random seeds. Here the seed also
+changes which photos are used for training, validation and test.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Test accuracy and test loss with three random seeds. The last column is the
+    original network, without any training.}
+  \label{tab:seeds}
+  \begin{tabular}{cccccccc}
+    \toprule
+    & \multicolumn{2}{c}{\scratch} & \multicolumn{2}{c}{\features}
+    & \multicolumn{2}{c}{\finetuning} & Original \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-8}
+    Seed & Accuracy & Loss & Accuracy & Loss & Accuracy & Loss & Accuracy \\
+    \midrule
+    0 & 64\% & 0.640 & 94\% & 0.169 & 95\% & 0.203 & 97\% \\
+    1 & 53\% & 0.804 & 99\% & 0.095 & 93\% & 0.166 & 99\% \\
+    2 & 66\% & 0.652 & 98\% & 0.107 & 95\% & 0.095 & 98\% \\
+    \midrule
+    Mean & 61\% & 0.699 & 97\% & 0.124 & 94\% & 0.155 & 98\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{The advantage of the pretrained weights is clear.} It is at least 29
+    points with every seed. With seed 1, \scratch{} is not even better than always
+    giving the most common answer, which would be right 54\% of the time.
+  \item \textbf{The second question has no clear answer.} \finetuning{} is one point
+    better with seed 0, and \features{} is better with the other two. With 100 test
+    photos and an accuracy near 94\%, the standard error is about 2.4 points. As
+    \features{} is simpler and trains less, it is the better choice here.
+  \item \textbf{\scratch{} is not repeatable.} Some GPU operations are not
+    deterministic, and this training is unstable enough to amplify the differences.
+    Seven runs with seed 0 gave between 56\% and 69\%. The other two experiments
+    changed by one point at most.
+  \item \textbf{The validation can choose the wrong model.} With seed 1, it prefers
+    \finetuning{} (93\% in the test) to \features{} (99\%).
+\end{itemize}
+
+
+\subsection{Why it works}
+
+Figure~\ref{fig:features} shows the features $h$ of the test photos. As 512 numbers
+cannot be drawn, it uses principal component analysis, which finds the directions
+in which they vary the most. Each axis is one of the first two directions, with its
+share of the total variance.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{features.pdf}
+  \caption{Features of the 100 test photos, for the network trained from scratch
+    (left) and for the pretrained one (right). The number in each axis is its share
+    of the variance.}
+  \label{fig:features}
+\end{figure}
+
+The pretrained network never saw the labels of this study, but it already places
+ants and bees in different regions, and a straight line separates most of them. The
+last layer only has to find this line, in 512 dimensions instead of two. In the
+network trained from scratch, the two categories are mixed, and a single direction
+has 87\% of the variance: a few photos are far from all the others.
+
+\subsection{How many photos are needed?}
+
+To answer the third question, a last layer was trained again with fewer photos, on
+the pretrained features and without random changes to the photos.
+Figure~\ref{fig:photos} shows the result of 50 random choices for each number of
+photos.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.62\linewidth]{photos.pdf}
+  \caption{Test accuracy by number of training photos: average, lowest and highest
+    of 50 random choices.}
+  \label{fig:photos}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Few photos are enough.} Five per category already give 91\% on
+    average, and 100 give 95\%.
+  \item \textbf{With few photos, the choice matters.} With a single photo per
+    category, the average is 77\%, but the result goes from 49\% to 94\%, depending
+    on which two photos are chosen.
+\end{itemize}
+
+\subsection{Which photos are wrong?}
+
+\features{} gets 6 of the test photos wrong, and \finetuning{} gets 5. Four are the
+same (Table~\ref{tab:mistakes}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{All the test photos that at least one of the two models gets wrong.}
+  \label{tab:mistakes}
+  \begin{tabular}{llcc}
+    \toprule
+    Label & Content of the photo & \features & \finetuning \\
+    \midrule
+    Bee & Dark bee on a white wall                       & wrong & wrong \\
+    Bee & Dark bee on a dead leaf                        & wrong & wrong \\
+    Bee & Black bee lying on the ground                  &       & wrong \\
+    Ant & Tiny ant on white blossoms                     & wrong & wrong \\
+    Ant & Tiny ant on an orange flower                   & wrong &       \\
+    Ant & Large ant on a green leaf                      & wrong &       \\
+    Ant & Insect with yellow and black stripes           & wrong & wrong \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{The surroundings seem to matter.} The three bees are dark and away
+    from flowers, and two of the ants are tiny and on flowers. This suggests that
+    the models also use the background, and not only the insect. Seven photos are
+    too few to prove it, and the ant on a green leaf does not fit this explanation.
+  \item \textbf{One label is probably wrong.} The insect with stripes looks like a
+    wasp, not an ant. As in exercise 02, some of the mistakes belong to the data.
+\end{itemize}
+
+\section{Limits}
+\label{sec:limits}
+
+\begin{itemize}
+  \item \textbf{The test is not independent of the pretraining.} According to the
+    tutorial, the photos are a small subset of ImageNet~\cite{chilamkurthy}. The
+    network has probably seen some of the test photos before, with their categories.
+    These results show that the method works, but not how well it would work on a new
+    problem. A fair test needs categories that ImageNet does not have.
+  \item With 100 test photos, each one is worth one point, and only large differences
+    can be trusted.
+  \item With 59 validation photos, the choice of the best epoch and of the best model
+    is also uncertain.
+  \item The learning rates and the number of epochs were not tuned, and \features{}
+    would probably improve with more epochs. The learning rate also differs between
+    \scratch{} and \finetuning{}, so their comparison does not isolate the effect of
+    the initial weights.
+\end{itemize}
+
+\begin{thebibliography}{9}
+  \bibitem{chilamkurthy}
+    S.~Chilamkurthy.
+    \emph{Transfer learning for computer vision tutorial}. PyTorch.
+    \url{https://pytorch.org/tutorials/beginner/transfer_learning_tutorial.html}
+  \bibitem{he2016}
+    K.~He, X.~Zhang, S.~Ren and J.~Sun.
+    Deep residual learning for image recognition.
+    \emph{IEEE Conference on Computer Vision and Pattern Recognition}, 2016.
+    \url{https://arxiv.org/abs/1512.03385}
+  \bibitem{russakovsky2015}
+    O.~Russakovsky et al.
+    ImageNet large scale visual recognition challenge.
+    \emph{International Journal of Computer Vision}, 115, 211--252, 2015.
+    \url{https://arxiv.org/abs/1409.0575}
+  \bibitem{yosinski2014}
+    J.~Yosinski, J.~Clune, Y.~Bengio and H.~Lipson.
+    How transferable are features in deep neural networks?
+    \emph{Advances in Neural Information Processing Systems}, 2014.
+    \url{https://arxiv.org/abs/1411.1792}
+  \bibitem{kornblith2019}
+    S.~Kornblith, J.~Shlens and Q.~V.~Le.
+    Do better ImageNet models transfer better?
+    \emph{IEEE Conference on Computer Vision and Pattern Recognition}, 2019.
+    \url{https://arxiv.org/abs/1805.08974}
+  \bibitem{kingma2015}
+    D.~P.~Kingma and J.~Ba.
+    Adam: a method for stochastic optimization.
+    \emph{International Conference on Learning Representations}, 2015.
+    \url{https://arxiv.org/abs/1412.6980}
+\end{thebibliography}
+
+\end{document}

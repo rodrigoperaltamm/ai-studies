@@ -1,0 +1,463 @@
+% Report of exercise 05. The numbers come from ../output/results.json and
+% ../output/history.csv, and from runs with seeds 1 and 2. The texts of the
+% temperature table come from generate.py, with --seed 0.
+%
+% Build, from this folder (twice, to resolve the references):
+%   pdflatex --disable-installer -aux-directory=build report.tex
+
+\documentclass[11pt,a4paper]{article}
+\usepackage{academic-reports}
+
+\graphicspath{{../output/}}
+
+\DeclareMathOperator{\softmax}{softmax}
+\newcommand{\pt}[1]{\textit{#1}}  % text in Portuguese
+
+\title{A small GPT that writes like Machado de Assis}
+\subtitle{AI Studies, PyTorch exercise 05}
+\author{Rodrigo Peralta M.~Moreira, PhD}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A transformer with 1.8 million parameters learns to predict the next character in
+four books by the Brazilian writer Machado de Assis. Its validation loss is 1.397,
+against 2.534 for a model that sees only the last character, and 1.524 for the best
+model that only counts sequences of characters. This report presents the problem,
+the theory behind attention and text generation, and the results: what a longer
+context is worth, how far back each layer looks, and how the temperature trades
+correct words for varied ones. The generated text has the look of the original, with
+mostly real words, but it makes no sense.
+\end{abstract}
+
+\section{Case study}
+
+\subsection{The problem}
+
+A \emph{language model} receives the beginning of a text and predicts how it
+continues. Large language models do this with pieces of words. The model of this
+study does it with single characters: after \pt{Capit}, for example, it should give
+a high probability to \pt{ú}, because \pt{Capitú} is a character in one of the books.
+
+As in exercise 01, this is a classification problem, with one class per character.
+The difference is that nobody has to label the data, because the text itself has the
+answers. To write new text, the model predicts one character, adds it to the text,
+and repeats.
+
+This study asks three questions:
+\begin{enumerate}
+  \item What does a transformer learn that simple counting does not?
+  \item How much does a longer context help?
+  \item How good is the text that it writes, in terms that can be measured?
+\end{enumerate}
+
+\subsection{The data}
+
+The text is four books by Machado de Assis (1839--1908), in the original spelling
+(Table~\ref{tab:data}). They are in the public domain, and come from Project
+Gutenberg~\cite{gutenberg}. They use 115 different characters, counting capital
+letters, accents, digits and punctuation.
+
+\begin{table}[htbp]
+  \centering
+  \caption{The books. The first 90\% of each one is used for training, and the last
+    10\% for validation.}
+  \label{tab:data}
+  \begin{tabular}{lr}
+    \toprule
+    Book & Characters \\
+    \midrule
+    \pt{Dom Casmurro}                      &   381,375 \\
+    \pt{Memorias Posthumas de Braz Cubas}  &   368,146 \\
+    \pt{Quincas Borba}                     &   453,921 \\
+    \pt{Papeis Avulsos}                    &   322,753 \\
+    \midrule
+    Total                                  & 1,526,195 \\
+    \quad Training                         & 1,373,573 \\
+    \quad Validation                       &   152,622 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{What is a good result?}
+
+The measure is the cross-entropy loss, the average of $-\log p$ for the character
+$c_i$ that really comes next:
+\begin{equation}
+  L = -\frac{1}{N} \sum_{i=1}^{N} \log p(c_i \mid c_{i-1}, c_{i-2}, \dots).
+  \label{eq:loss}
+\end{equation}
+The value $e^L$, the \emph{perplexity}, is easier to interpret. It is the number of
+equally likely options that would give the same loss. Table~\ref{tab:reference} puts
+the result of this study between a blind guess and two simpler models, described in
+Section~\ref{sec:baselines}. A perfect score is impossible, because no one can know
+exactly what the author will write next.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Validation loss and perplexity of each model.}
+  \label{tab:reference}
+  \begin{tabular}{lrrr}
+    \toprule
+    Model & Visible characters & Loss & Perplexity \\
+    \midrule
+    Blind guess among 115 characters & 0         & 4.745 & 115.0 \\
+    Bigram                           & 1         & 2.534 &  12.6 \\
+    Counting, best case              & 5         & 1.524 &   4.6 \\
+    \midrule
+    This study, mini-GPT             & 1 to 128  & 1.397 &   4.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Method}
+
+\subsection{From characters to vectors}
+
+The mini-GPT follows the structure of the GPT models~\cite{radford2019}, on a much
+smaller scale. It sees at most 128 characters. Each one is represented by a vector of
+192 numbers, its \emph{embedding}, which the training adjusts like any other
+parameter. A second vector, which represents the position from 1 to 128, is added to
+it. Without this vector, the calculation of the next section would treat the previous
+characters as a set, without an order.
+
+\subsection{Self-attention}
+
+A prediction may depend on something written long before. \emph{Self-attention}
+\cite{vaswani2017} lets each position collect information from the previous ones.
+Three linear functions of its vector give:
+\begin{itemize}
+  \item a \emph{query} $q_i$: what is this position looking for?
+  \item a \emph{key} $k_i$: what does it contain?
+  \item a \emph{value} $v_i$: what does it pass on?
+\end{itemize}
+Comparing a query with the keys gives the weights $a_{ij}$, and the result is the
+average of the values with these weights:
+\begin{equation}
+  a_{ij} = \frac{e^{q_i \cdot k_j / \sqrt{d}}}{\sum_{m \le i} e^{q_i \cdot k_m / \sqrt{d}}},
+  \qquad
+  y_i = \sum_{j \le i} a_{ij}\, v_j.
+  \label{eq:attention}
+\end{equation}
+
+\begin{itemize}
+  \item \textbf{The condition $j \le i$ is the mask.} It hides the characters that
+    come after position $i$, which include the answer. Because of it, a passage of 128
+    characters gives 128 predictions to learn from, each with a different number of
+    visible characters.
+  \item \textbf{The division by $\sqrt{d}$ controls the scale.} If the components of
+    $q$ and $k$ are independent, with mean 0 and variance 1, their dot product has
+    variance $d$. Here $d = 48$, so the standard deviation would be about 7. The
+    softmax would put almost all the weight on one position, and its gradient would
+    almost vanish.
+  \item \textbf{The context is free in parameters, but not in time.} The same matrices
+    are used at every position. The number of pairs $(i, j)$, however, grows with the
+    square of the context.
+\end{itemize}
+
+Each layer has four of these calculations in parallel, called \emph{heads}, with 48
+numbers each. Every head can look for something different.
+
+\subsection{The complete model}
+
+Attention collects information, and a small fully connected network then processes
+it, at each position separately. Together they form a \emph{block}:
+\begin{equation}
+  x' = x + \text{attention}(\text{norm}(x)),
+  \qquad
+  x'' = x' + \text{network}(\text{norm}(x')).
+  \label{eq:block}
+\end{equation}
+The sums are the residual connections of exercise 04. The normalization
+\cite{ba2016} has the same purpose as the batch normalization of exercise 02, but it
+uses the values of a single position, and not of a batch.
+
+The model has four blocks, with 96\% of the parameters (Table~\ref{tab:parameters}).
+Two thirds of each block are in the fully connected network, and only one third in
+the attention. The last layer turns each vector into 115 scores, one per character.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parameters of the mini-GPT.}
+  \label{tab:parameters}
+  \begin{tabular}{lrr}
+    \toprule
+    Part & In each block & Total \\
+    \midrule
+    Character embedding           &         &    22,080 \\
+    Position embedding            &         &    24,576 \\
+    Four blocks                   & 444,864 & 1,779,456 \\
+    \quad Attention               & 148,224 &   592,896 \\
+    \quad Fully connected network & 295,872 & 1,183,488 \\
+    \quad Normalization           &     768 &     3,072 \\
+    Final normalization           &         &       384 \\
+    Output layer                  &         &    22,195 \\
+    \midrule
+    Total                         &         & 1,848,691 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Training}
+
+At each of the 3,000 steps, the model receives 64 random passages of 128 characters,
+which give 8,192 predictions. In total, this is like reading the training books 18
+times. The optimizer is AdamW~\cite{loshchilov2019}, a version of Adam that also pulls
+the weights slightly towards zero, with a learning rate of 0.001. Dropout, as in
+exercise 02, has a probability of 20\%.
+
+\subsection{Simpler models to compare with}
+\label{sec:baselines}
+
+The \emph{bigram} model is a table with $115 \times 115$ scores. It predicts the next
+character from the last one alone, and is trained like the mini-GPT, for 1,000 steps.
+
+The bigram is easy to beat. A harder reference is to count, in the training books,
+which character $c$ follows each sequence $s$ of $n$ characters. Long sequences are
+rare, so their counts are combined with the prediction $p_{n-1}$ of the sequence $s'$,
+which is $s$ without its first character. This is \emph{Witten-Bell
+smoothing}~\cite{witten1991,chen1996}:
+\begin{equation}
+  p_n(c \mid s) = \frac{N(s, c) + D(s)\, p_{n-1}(c \mid s')}{N(s) + D(s)}.
+  \label{eq:counting}
+\end{equation}
+Here $N(s, c)$ is how many times $c$ followed $s$, $N(s)$ is their sum over $c$, and
+$D(s)$ is how many different characters followed $s$. If $s$ never appeared, the
+prediction is the one of $s'$.
+
+\subsection{Writing text}
+
+The next character is drawn at random, according to the probabilities. Before the
+softmax, the scores $z$ are divided by a \emph{temperature} $T$:
+\begin{equation}
+  p_k = \frac{e^{z_k / T}}{\sum_j e^{z_j / T}}.
+  \label{eq:temperature}
+\end{equation}
+With $T = 1$, these are the probabilities that the model learned. Close to zero, the
+most likely character always wins. High values bring all the probabilities closer
+together.
+
+\section{Results}
+
+Except where another seed is mentioned, the results are from the run with random
+seed 0, the default.
+
+\subsection{Training}
+
+The training and the validation losses end close together, at 1.337 and 1.397
+(Figure~\ref{fig:training}, left), so there is little overfitting. The validation loss
+was still falling slowly, from 1.419 at step 2,400, so a longer training would
+probably help a little. The mini-GPT passes the final result of the bigram within
+the first 150 steps.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{training.pdf}
+  \caption{Losses during the training (left), and validation loss by number of visible
+    characters (right).}
+  \label{fig:training}
+\end{figure}
+
+Table~\ref{tab:stages} shows what the model writes along the way. First it learns
+which characters are common, then the shape of the words, and then real words,
+punctuation and short expressions.
+
+\begin{table}[htbp]
+  \centering
+  \caption{How the model continues \pt{Capitú} during the training, with $T = 0.8$.
+    These are the first characters of each text, without the line breaks.}
+  \label{tab:stages}
+  \begin{tabular}{rrl}
+    \toprule
+    Step & Validation loss & Text \\
+    \midrule
+    0     & 4.970 & \texttt{Xr;I\&tÈgÇ\&3\_vG\_J6NçFGÓœ=j*ãîÁuBúG} \\
+    600   & 1.781 & \pt{negua primeiro precelo de casação. Padro teria espoz} \\
+    1,200 & 1.547 & \pt{o fro, esse se eram os primeiros? Ropostos e minha noites} \\
+    1,800 & 1.455 & \pt{é um das algumas agradementes do marido. A recusa era} \\
+    3,000 & 1.397 & \pt{não me admirava estar muito do meu professor de pennas.} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Variation between runs}
+\label{sec:seeds}
+
+@@SEEDS@@
+
+\subsection{What is a longer context worth?}
+
+Table~\ref{tab:context} and the right side of Figure~\ref{fig:training} compare the
+mini-GPT with counting, when both see the same number of characters.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Validation loss by number of visible characters. Counting was measured only
+    up to 8.}
+  \label{tab:context}
+  \begin{tabular}{lrrrrrrr}
+    \toprule
+    Visible characters & 1 & 2 & 3 & 5 & 8 & 16 & 128 \\
+    \midrule
+    Counting & 2.517 & 2.003 & 1.712 & 1.524 & 1.759 & --    & --    \\
+    Mini-GPT & 2.578 & 2.085 & 1.796 & 1.542 & 1.449 & 1.403 & 1.365 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{With little context, counting is as good or better.} Up to 4
+    characters it wins by 0.06 to 0.08, and with 5 the two are about equal. When there
+    is so little to look at, almost everything can be counted.
+  \item \textbf{With more context, counting gets worse, and the mini-GPT keeps
+    improving.} Of the sequences of 8 characters in the validation text, 42\% never
+    appear in the training books, and 12\% appear only once, so their counts say
+    little. The mini-GPT does not need to have seen the same sequence, because it
+    learns what similar sequences have in common.
+  \item \textbf{Most of the gain comes from nearby characters.} Going from 16 to 128
+    reduces the loss by only 0.04.
+\end{itemize}
+
+The usual validation loss, 1.397, is an average over 1 to 128 visible characters. With
+all 128, as when it writes a long text, the loss is 1.365. The small regular dips of the
+curve are not a property of the model. The measurement starts at every eighth character,
+so neighboring points are tested on different parts of the text, and some are easier.
+
+\subsection{How far back does each layer look?}
+
+Figure~\ref{fig:attention} shows how much of the attention of the last position falls
+within each distance, averaged over the four heads and 256 passages.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.64\linewidth]{attention.pdf}
+  \caption{Share of the attention within each distance, by layer.}
+  \label{fig:attention}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{The first two layers look at their neighbors.} The first one puts 66\%
+    of its attention on the previous character alone.
+  \item \textbf{The last two look farther.} In the last layer, half of the attention
+    goes to characters more than 8 positions back.
+@@ATT@@
+\end{itemize}
+The attention shows where the model looks, but not what it does with that information,
+so it is not a complete explanation of a prediction~\cite{jain2019}.
+
+\subsection{Temperature: correct or varied?}
+
+The meaning of a text is hard to measure, but its words are not. For each temperature,
+3,000 generated words were compared with 3,000 real words of the validation text
+(Figure~\ref{fig:temperature}). \emph{Known words} are the ones that appear in the
+training books. \emph{Different words} is the number of distinct words, divided by the
+total.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{temperature.pdf}
+  \caption{Known words (left) and different words (right) by temperature. The
+    horizontal lines are the real text.}
+  \label{fig:temperature}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{There is a trade-off.} With $T = 0.3$, 99\% of the words are known, but
+    only 10\% are different: the text repeats itself. With $T = 1.5$, a third of the
+    words are not in the books.
+  \item \textbf{No temperature matches the real text in both measures.} The known words
+    match near $T = 0.7$, and the variety near $T = 1.1$.
+  \item \textbf{$T = 1$ measures the model itself.} There, 86\% of the words are known,
+    against 95\% in the real text. The difference shows how much there is still to
+    learn about spelling.
+\end{itemize}
+
+Table~\ref{tab:temperature} shows the same effect in the text.
+
+\begin{table}[htbp]
+  \centering
+  \caption{How the final model continues \pt{Capitú} with three temperatures. These are
+    the first characters of each text, without the line breaks.}
+  \label{tab:temperature}
+  \begin{tabular}{cp{0.82\linewidth}}
+    \toprule
+    $T$ & Text \\
+    \midrule
+    0.3 & \pt{era no ceu, e a cabeça da casa, e a carta do casamento da camara de Capitú
+      era um pouco de meu carro de casa de padre Capitú, e eu não vinha a parte} \\
+    \addlinespace
+    0.8 & \pt{disse-lhe um logar, da dada do Panho, porém, a quem outra de cousa de
+      admiração. Quando ella poderá certo, e aconquietamente conto um pouco} \\
+    \addlinespace
+    1.5 & \pt{di\_ nô centeiIo daquelle discorPendor prefidente zangena obre carica;
+      advontadoriu-se; mas ainda aos beiços e comquando no conegos do Fvinalso,} \\
+
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Does it copy the books?}
+
+A model could also write well by repeating passages that it memorized. To test this, 640
+generated passages of 30 characters, at each temperature, were searched for in the
+training books. @@COPY@@
+
+\section{Limits}
+
+\begin{itemize}
+  \item Words are easy to measure, but meaning is not. The sentences make no sense, and
+    no number in this report shows it.
+  \item The counting model is simple. A better smoothing method~\cite{chen1996} would
+    get less worse with long sequences, and would probably reduce the advantage of the
+    mini-GPT.
+  \item The validation text comes from the same books as the training text, with the
+    same characters and names. The loss on another author would probably be higher.
+  \item All the seeds use the same validation text, so the variation caused by this
+    choice is not measured.
+  \item The size of the model, the dropout and the learning rate were not tuned.
+\end{itemize}
+
+\begin{thebibliography}{99}
+  \bibitem{gutenberg}
+    \emph{Project Gutenberg}. Books 55752, 54829, 55682 and 57001.
+    \url{https://www.gutenberg.org/}
+  \bibitem{radford2019}
+    A.~Radford, J.~Wu, R.~Child, D.~Luan, D.~Amodei and I.~Sutskever.
+    \emph{Language models are unsupervised multitask learners}.
+    Technical report, OpenAI, 2019.
+  \bibitem{vaswani2017}
+    A.~Vaswani et al.
+    Attention is all you need.
+    \emph{Advances in Neural Information Processing Systems}, 2017.
+    \url{https://arxiv.org/abs/1706.03762}
+  \bibitem{ba2016}
+    J.~L.~Ba, J.~R.~Kiros and G.~E.~Hinton.
+    \emph{Layer normalization}. 2016.
+    \url{https://arxiv.org/abs/1607.06450}
+  \bibitem{loshchilov2019}
+    I.~Loshchilov and F.~Hutter.
+    Decoupled weight decay regularization.
+    \emph{International Conference on Learning Representations}, 2019.
+    \url{https://arxiv.org/abs/1711.05101}
+  \bibitem{witten1991}
+    I.~H.~Witten and T.~C.~Bell.
+    The zero-frequency problem: estimating the probabilities of novel events in
+    adaptive text compression.
+    \emph{IEEE Transactions on Information Theory}, 37(4), 1085--1094, 1991.
+    \url{https://doi.org/10.1109/18.87000}
+  \bibitem{chen1996}
+    S.~F.~Chen and J.~Goodman.
+    An empirical study of smoothing techniques for language modeling.
+    \emph{Annual Meeting of the Association for Computational Linguistics}, 1996.
+    \url{https://arxiv.org/abs/cmp-lg/9606011}
+  \bibitem{jain2019}
+    S.~Jain and B.~C.~Wallace.
+    Attention is not explanation.
+    \emph{Conference of the North American Chapter of the Association for Computational
+    Linguistics}, 2019.
+    \url{https://arxiv.org/abs/1902.10186}
+\end{thebibliography}
+
+\end{document}

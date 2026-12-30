@@ -1,0 +1,379 @@
+% Report of exercise 03. The numbers come from ../output/results.json and
+% ../output/history.csv, and from runs with seeds 1 and 2 and with other values
+% of CONDITION_WEIGHT.
+%
+% Build, from this folder (twice, to resolve the references):
+%   pdflatex --disable-installer -aux-directory=build report.tex
+
+\documentclass[11pt,a4paper]{article}
+\usepackage{academic-reports}
+
+\graphicspath{{../output/}}
+
+% Let figures share pages with the text, instead of moving to pages of their own.
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.85}
+
+\newcommand{\pd}[2]{\frac{\partial #1}{\partial #2}}
+\newcommand{\pdd}[2]{\frac{\partial^2 #1}{\partial #2^2}}
+\newcommand{\net}{u_\theta}  % the network, with parameters theta
+
+\title{Solving the heat equation with a neural network}
+\subtitle{AI Studies, PyTorch exercise 03}
+\author{Rodrigo Peralta M.~Moreira, PhD}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A neural network with 2,241 parameters learns the temperature of a cooling bar from
+the heat equation itself, without any data, and reaches a relative error of
+0.15\%. This report presents the problem, the theory behind the training, and the
+results: where the error is, how well it can be estimated without the exact
+solution, and what happens when the initial and boundary conditions receive more
+or less weight. For this simple problem, a classic numerical method is about 30
+times more accurate and much faster.
+\end{abstract}
+
+\section{Case study}
+
+\subsection{The problem}
+
+A thin bar of length 1 is hot in the middle, and both ends are kept at zero
+temperature. How does its temperature $u(x, t)$ change with the position $x$ and
+the time $t$? Heat flows from hot to cold, and the heat equation describes it:
+\begin{equation}
+  \pd{u}{t} = \alpha \pdd{u}{x}, \qquad 0 < x < 1, \quad 0 < t < 1.
+  \label{eq:heat}
+\end{equation}
+The diffusivity $\alpha = 0.1$ says how fast heat spreads. All quantities are
+dimensionless. Two kinds of conditions complete the problem, the initial
+temperature and the temperature at the ends:
+\begin{equation}
+  u(x, 0) = \sin(\pi x), \qquad u(0, t) = u(1, t) = 0.
+  \label{eq:conditions}
+\end{equation}
+
+In exercises 01 and 02, a network learned from thousands of images with their
+correct answers. Here there is no dataset. The network learns from
+\eqref{eq:heat} and \eqref{eq:conditions} alone, which makes it a
+\emph{physics-informed neural network}, or PINN~\cite{raissi2019}.
+
+\subsection{The exact solution}
+
+This problem was chosen because its solution is known:
+\begin{equation}
+  u(x, t) = e^{-\alpha \pi^2 t} \sin(\pi x).
+  \label{eq:exact}
+\end{equation}
+The profile keeps its shape, and its height decays to
+$e^{-0.1 \pi^2} \approx 0.37$ at $t = 1$. The exact solution is used only to
+measure the error, never to train.
+
+\subsection{What is a good result?}
+
+The main measure is the \emph{relative error}, computed on a regular grid of
+$101 \times 101$ positions and times:
+\begin{equation}
+  \varepsilon = \sqrt{\frac{\sum_i (\net(x_i, t_i) - u(x_i, t_i))^2}
+                          {\sum_i u(x_i, t_i)^2}}.
+  \label{eq:error}
+\end{equation}
+Always answering zero gives $\varepsilon = 100\%$. At the other end of the scale,
+a classic numerical method, finite differences, reaches 0.0049\% on the same grid
+(Section~\ref{sec:classic}).
+
+\section{Method}
+
+\subsection{Model}
+
+The network $\net(x, t)$ is itself the approximate solution: it receives a
+position and a time, and returns the temperature there. It has three hidden layers
+with 32 units each, and only 2,241 parameters (Table~\ref{tab:parameters}), about
+50 times fewer than the network of exercise 01.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parameters of the network: one weight per connection and one bias per
+    unit.}
+  \label{tab:parameters}
+  \begin{tabular}{llr}
+    \toprule
+    Layer & Calculation & Parameters \\
+    \midrule
+    First hidden layer  & $2 \times 32 + 32$  &    96 \\
+    Second hidden layer & $32 \times 32 + 32$ & 1,056 \\
+    Third hidden layer  & $32 \times 32 + 32$ & 1,056 \\
+    Output              & $32 \times 1 + 1$   &    33 \\
+    \midrule
+    Total               &                     & 2,241 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The activation is $\tanh$, not the ReLU of exercise 01. Equation~\eqref{eq:heat}
+has a second derivative, and a ReLU network is made of linear pieces: its second
+derivative is zero wherever it exists, so the term $\alpha\, \partial^2 u /
+\partial x^2$ would disappear from the training.
+
+\subsection{Derivatives of the network}
+
+In exercise 01, automatic differentiation gave the gradient of the loss with
+respect to the weights. Here it is also used in a second way, to differentiate the
+output with respect to the \emph{inputs}, $x$ and $t$. The result is exact, up to
+rounding, and not an approximation with small differences. It gives the
+\emph{residual}, which measures how far the network is from obeying the equation
+at any point:
+\begin{equation}
+  r(x, t) = \pd{\net}{t} - \alpha \pdd{\net}{x}.
+  \label{eq:residual}
+\end{equation}
+
+\subsection{Loss}
+
+The loss adds three terms, one for each thing that the solution must respect:
+\begin{equation}
+  L = L_{\text{equation}} + \lambda \left( L_{\text{initial}} + L_{\text{boundary}} \right).
+  \label{eq:loss}
+\end{equation}
+Each term is the mean square of an error at random points:
+\begin{align}
+  L_{\text{equation}} &= \frac{1}{N} \sum_{i=1}^{N} r(x_i, t_i)^2, \\
+  L_{\text{initial}}  &= \frac{1}{M} \sum_{j=1}^{M} \bigl( \net(x_j, 0) - \sin(\pi x_j) \bigr)^2, \\
+  L_{\text{boundary}} &= \frac{1}{M} \sum_{k=1}^{M} \bigl( \net(0, t_k)^2 + \net(1, t_k)^2 \bigr),
+\end{align}
+with $N = 1{,}000$, $M = 200$ and a weight $\lambda = 10$ for the conditions.
+Without them, the problem would have infinitely many solutions, including $u = 0$
+everywhere.
+
+New points are chosen at each step (Figure~\ref{fig:points}). The sums are therefore Monte Carlo estimates of
+integrals: there is no mesh, and no fixed set of points to memorize.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.78\linewidth]{points.pdf}
+  \caption{The random points of one training step. The equation is checked inside
+    the domain, and the conditions on three of its sides. Nothing is imposed at
+    the final time, $t = 1$.}
+  \label{fig:points}
+\end{figure}
+
+\subsection{Training}
+
+The Adam optimizer~\cite{kingma2015} makes 5,000 updates of the parameters. The
+learning rate starts at 0.002 and decreases to zero, following a cosine. This
+matters because the points change at every step, which makes the gradient noisy:
+smaller updates at the end reduce the effect of this noise.
+
+\subsection{An error bound without the exact solution}
+\label{sec:bound}
+
+In a real problem there is no exact solution to compare with. However, the
+residual can always be computed, and for this equation it limits the error. The
+error $e = \net - u$ obeys the same heat equation, with the residual as a source of
+heat, because $u$ has no residual:
+\begin{equation}
+  \pd{e}{t} = \alpha \pdd{e}{x} + r.
+  \label{eq:errorequation}
+\end{equation}
+By the maximum principle~\cite{evans2010}, the error can only come from the
+conditions or from this source, which acts during a time $T = 1$:
+\begin{equation}
+  \max |e| \;\le\; \max_{\text{conditions}} |e| \;+\; T \max |r|.
+  \label{eq:bound}
+\end{equation}
+
+\section{Results}
+
+Except where another seed is mentioned, the results are from the run with random
+seed 0, the default.
+
+\subsection{Training}
+
+The relative error falls from 108\% to 1.96\% in the first 500 steps, and to
+0.148\% at the end (Figure~\ref{fig:training}). It changes little after step
+4,000, when it is already 0.149\%.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{training.pdf}
+  \caption{The three terms of the loss, before the weight $\lambda$ (left), and the
+    relative error (right), during the training.}
+  \label{fig:training}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{A small residual does not mean a good solution.} At step 1, the
+    equation term is only 0.0015, but the error is 108\%. The untrained network is
+    almost flat, and flat functions nearly satisfy the equation. While the network
+    learns the initial condition, this term first rises to 0.22, about 140 times
+    more.
+  \item \textbf{The equation is the hardest part.} At the end, its term is more
+    than 150 times larger than each of the other two. Even with $\lambda = 10$, it
+    dominates the loss.
+\end{itemize}
+
+\subsection{The solution}
+
+The network and the exact solution look the same (Figure~\ref{fig:solution}). The
+largest error is 0.0023, for temperatures between 0 and 1. It is not where the
+temperature is highest, but in two corners of the domain, where the exact
+temperature is zero.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.82\linewidth]{solution.pdf}
+  \caption{Exact solution, PINN, absolute error, and temperature profiles at four
+    instants.}
+  \label{fig:solution}
+\end{figure}
+
+\subsection{Is the error bound useful?}
+
+The largest residual on the grid is 0.128, and the largest error in the conditions
+is 0.0023. The bound \eqref{eq:bound} gives
+\begin{equation}
+  \max |e| \le 0.0023 + 1 \times 0.128 \approx 0.130.
+\end{equation}
+It holds, but the real value, 0.0023, is 56 times smaller. The bound assumes that
+the largest residual acts everywhere, all the time and with the same sign. In fact
+(Figure~\ref{fig:error}, left), the residual is large only near two corners at
+$t = 0$, its root mean square is about 0.011, and it changes sign, so part of its
+effect cancels. The maxima come from a grid, so even the bound is an estimate.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{error.pdf}
+  \caption{Residual of the equation for the PINN (left), and largest error at each
+    instant for the two methods (right).}
+  \label{fig:error}
+\end{figure}
+
+\subsection{How much should the conditions weigh?}
+\label{sec:weight}
+
+The weight $\lambda = 10$ was a guess. Table~\ref{tab:weight} compares it with
+other values, with three random seeds. The seed changes the initial parameters and
+all the random points.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Error for each weight of the conditions. The last column is the mean of
+    the largest absolute error of each seed.}
+  \label{tab:weight}
+  \begin{tabular}{rrrrrr}
+    \toprule
+    & \multicolumn{4}{c}{Relative error} & Largest error \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-6}
+    $\lambda$ & Seed 0 & Seed 1 & Seed 2 & Mean & Mean \\
+    \midrule
+      0 & 111.8\%  & 91.4\%   & 128.2\%  & 110.5\%  & 1.0539 \\
+      1 & 0.099\%  & 0.105\%  & 0.189\%  & 0.131\%  & 0.0043 \\
+     10 & 0.148\%  & 0.162\%  & 0.179\%  & 0.163\%  & 0.0027 \\
+    100 & 0.501\%  & 1.045\%  & 0.506\%  & 0.684\%  & 0.0080 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Without the conditions, the network learns nothing useful.} It
+    becomes almost constant, at a different value for each seed. The largest
+    residual is below 0.0003, hundreds of times smaller than with $\lambda = 10$:
+    the equation is satisfied almost perfectly, by the wrong solution.
+  \item \textbf{Too much weight also hurts.} With $\lambda = 100$, the network
+    neglects the equation, whose term ends 6 to 12 times larger than with
+    $\lambda = 10$, and the error is about four times larger.
+  \item \textbf{Between 1 and 10, there is no clear winner.} With $\lambda = 1$, the
+    relative error is smaller for two seeds and larger for one, and the largest
+    error is worse for all three. The best weight depends on the measure.
+    Choosing it well is a known difficulty of PINNs~\cite{wang2021}.
+\end{itemize}
+
+\subsection{Comparison with a classic method}
+\label{sec:classic}
+
+Finite differences replace the derivatives in \eqref{eq:heat} with differences
+between neighboring points of a grid. In the explicit scheme, each temperature at
+the next instant comes from three known ones:
+\begin{equation}
+  u_i^{n+1} = u_i^n + s \left( u_{i+1}^n - 2 u_i^n + u_{i-1}^n \right),
+  \qquad s = \frac{\alpha\, \Delta t}{\Delta x^2}.
+  \label{eq:fd}
+\end{equation}
+The scheme is stable only if $s \le 1/2$~\cite{leveque2007}, so a grid twice as
+fine needs four times more time steps. Here there are 101 positions and
+2{,}500 time steps, with $s = 0.4$.
+
+\begin{table}[htbp]
+  \centering
+  \caption{The two methods on the same problem, on the CPU. The time of the PINN is
+    the training.}
+  \label{tab:classic}
+  \begin{tabular}{lrrr}
+    \toprule
+    Method & Relative error & Largest error & Time \\
+    \midrule
+    PINN               & 0.148\%  & 0.0023  & 48 s \\
+    Finite differences & 0.0049\% & 0.00004 & 0.2 s \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{The classic method wins clearly} (Table~\ref{tab:classic}): it is 30 times
+more accurate and more than 100 times faster. Its error starts near zero and grows
+with time, while the error of the PINN is similar at all instants
+(Figure~\ref{fig:error}, right), because the network learns all of them together.
+
+PINNs are more interesting when part of the problem is unknown. For example,
+$\alpha$ could be estimated from a few measured temperatures, by training it
+together with the network~\cite{raissi2019}. This was not tested here.
+
+\section{Limits}
+
+\begin{itemize}
+  \item The solution is smooth and has a single spatial frequency. PINNs can fail
+    on problems that are only a little harder, even when the network is large
+    enough to represent the solution~\cite{krishnapriyan2021}.
+  \item Three seeds are enough to show that the results vary, but not to measure a
+    small difference between two weights.
+  \item Only $\lambda$ was varied. The size of the network, the number of points
+    and the learning rate were not tuned.
+\end{itemize}
+
+\begin{thebibliography}{9}
+  \bibitem{raissi2019}
+    M.~Raissi, P.~Perdikaris and G.~E.~Karniadakis.
+    Physics-informed neural networks: a deep learning framework for solving forward
+    and inverse problems involving nonlinear partial differential equations.
+    \emph{Journal of Computational Physics}, 378, 686--707, 2019.
+    \url{https://doi.org/10.1016/j.jcp.2018.10.045}
+  \bibitem{kingma2015}
+    D.~P.~Kingma and J.~Ba.
+    Adam: a method for stochastic optimization.
+    \emph{International Conference on Learning Representations}, 2015.
+    \url{https://arxiv.org/abs/1412.6980}
+  \bibitem{evans2010}
+    L.~C.~Evans.
+    \emph{Partial Differential Equations}, 2nd edition, section 2.3. American
+    Mathematical Society, 2010.
+  \bibitem{wang2021}
+    S.~Wang, Y.~Teng and P.~Perdikaris.
+    Understanding and mitigating gradient flow pathologies in physics-informed
+    neural networks.
+    \emph{SIAM Journal on Scientific Computing}, 43(5), A3055--A3081, 2021.
+    \url{https://doi.org/10.1137/20M1318043}
+  \bibitem{leveque2007}
+    R.~J.~LeVeque.
+    \emph{Finite Difference Methods for Ordinary and Partial Differential
+    Equations}, chapter 9. SIAM, 2007.
+  \bibitem{krishnapriyan2021}
+    A.~S.~Krishnapriyan, A.~Gholami, S.~Zhe, R.~M.~Kirby and M.~W.~Mahoney.
+    Characterizing possible failure modes in physics-informed neural networks.
+    \emph{Advances in Neural Information Processing Systems}, 2021.
+    \url{https://arxiv.org/abs/2109.01050}
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,385 @@
+% Report of exercise 01. The numbers come from ../output/results.json and
+% ../output/history.csv, and from runs with seeds 1 and 2.
+%
+% Build, from this folder (twice, to resolve the references):
+%   pdflatex -aux-directory=build report.tex
+
+\documentclass[11pt,a4paper]{article}
+\usepackage{academic-reports}
+
+\graphicspath{{../output/}}
+
+% Let figures share pages with the text, instead of moving to pages of their own.
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.85}
+
+\DeclareMathOperator{\ReLU}{ReLU}
+\newcommand{\T}{^{\mathsf{T}}}
+
+\title{Training a first neural network on MNIST}
+\subtitle{AI Studies, PyTorch exercise 01}
+\author{Rodrigo Peralta M.~Moreira, PhD}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A neural network with two hidden layers and 118,282 parameters learns to read
+handwritten digits, and reaches 97.09\% test accuracy after 5 epochs. This
+report presents the problem, the theory behind the training, and the results,
+with examples of what the network gets right, where it hesitates and where it is
+wrong. Repeating the training with other random seeds gives between 95.63\% and
+97.09\%, so the second hidden layer brings no clear gain over a single one.
+\end{abstract}
+
+\section{Case study}
+
+\subsection{The problem}
+
+Reading a handwritten digit is easy for a person and hard to describe as a set of
+rules. The same digit changes with the writer: it can be thick or thin, upright
+or slanted, open or closed (Figure~\ref{fig:samples}). Instead of writing the
+rules, we show the computer many examples with their correct answers, and let it
+adjust itself until it gives those answers. This is \emph{supervised learning},
+and choosing one of ten digits is a \emph{classification} problem.
+
+The problem also has practical uses. The paper that made this dataset known
+describes a system that reads the amounts on bank checks~\cite{lecun1998}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{samples.pdf}
+  \caption{The first four test images of each digit. Each column is one digit,
+    from 0 to 9.}
+  \label{fig:samples}
+\end{figure}
+
+\subsection{The data}
+
+MNIST has 70,000 images of handwritten digits, each with its correct answer. They
+are in grayscale and small, with $28 \times 28 = 784$ pixels. In this study they
+are divided into three parts, each with its own purpose (Table~\ref{tab:data}).
+The digits are not equally common: among the 60,000 images for training and
+validation, there are 6,742 of digit 1, but only 5,421 of digit 5.
+
+\begin{table}[htbp]
+  \centering
+  \caption{How the images are divided.}
+  \label{tab:data}
+  \begin{tabular}{lrl}
+    \toprule
+    Part & Images & Purpose \\
+    \midrule
+    Training   & 55,000 & Adjust the parameters of the network \\
+    Validation &  5,000 & Follow the progress after each epoch \\
+    Test       & 10,000 & Measure the final result, with images never seen before \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{What is a good result?}
+
+The measure is the \emph{accuracy}: the fraction of the test images that receive
+the correct digit. Table~\ref{tab:reference} gives a sense of scale. Always
+answering 1, the most common digit in the test, would be right 11.35\% of the
+time. The other values were published with the dataset~\cite{mnist}. Their
+networks were trained in a different way, so the comparison is only approximate.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Reference values for the test accuracy.}
+  \label{tab:reference}
+  \begin{tabular}{lr}
+    \toprule
+    Method & Test accuracy \\
+    \midrule
+    Always answering 1 & 11.35\% \\
+    Linear classifier \cite{mnist} & 88.0\% \\
+    One hidden layer with 300 units \cite{mnist} & 95.3\% \\
+    LeNet-5, a convolutional network \cite{mnist} & 99.05\% \\
+    \midrule
+    This study, two hidden layers with 128 units & 97.09\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Method}
+
+\subsection{Model}
+
+The image becomes a vector $x$ with 784 values between 0 (background) and 1
+(ink). It goes through two hidden layers with 128 units each, and the network
+gives one score per digit:
+\begin{equation}
+  h_1 = \ReLU(W_1 x + b_1), \qquad
+  h_2 = \ReLU(W_2 h_1 + b_2), \qquad
+  z = W_3 h_2 + b_3.
+  \label{eq:model}
+\end{equation}
+The answer is the digit with the highest score. The function
+$\ReLU(a) = \max(0, a)$ makes the layers useful: without it, the three of them
+would be equivalent to a single linear one. Most of the parameters are in the
+first layer, because each of its units connects to all the pixels
+(Table~\ref{tab:parameters}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parameters of the network: one weight per connection and one bias per
+    unit.}
+  \label{tab:parameters}
+  \begin{tabular}{llr}
+    \toprule
+    Layer & Calculation & Parameters \\
+    \midrule
+    First hidden layer  & $784 \times 128 + 128$ & 100,480 \\
+    Second hidden layer & $128 \times 128 + 128$ &  16,512 \\
+    Output              & $128 \times 10 + 10$   &   1,290 \\
+    \midrule
+    Total               &                        & 118,282 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Loss}
+
+Softmax turns the scores into probabilities, and the cross-entropy loss looks at
+the probability of the correct digit $y$:
+\begin{equation}
+  p_k = \frac{e^{z_k}}{\sum_j e^{z_j}}, \qquad L = -\log p_y.
+  \label{eq:loss}
+\end{equation}
+This loss has a natural scale. Guessing all ten digits with equal probability
+gives $L = \log 10 \approx 2.30$, and a perfect prediction gives $L = 0$.
+
+\subsection{Gradients}
+
+Backpropagation~\cite{goodfellow2016} applies the chain rule from the loss back
+to the weights. Let $\delta_l$ be the gradient of the loss of one image with
+respect to the input of layer $l$, before the ReLU, and $e_y$ the vector that has
+1 at the correct digit and 0 elsewhere. The error starts at the output and goes
+back one layer at a time:
+\begin{equation}
+  \delta_3 = p - e_y, \qquad
+  \delta_2 = (W_3\T \delta_3) \odot \ReLU'(a_2), \qquad
+  \delta_1 = (W_2\T \delta_2) \odot \ReLU'(a_1),
+  \label{eq:errors}
+\end{equation}
+where $a_1$ and $a_2$ are the inputs of the two ReLUs. The gradient of each
+matrix is the error of its layer times what the layer received:
+\begin{equation}
+  \frac{\partial L}{\partial W_3} = \delta_3\, h_2\T, \qquad
+  \frac{\partial L}{\partial W_2} = \delta_2\, h_1\T, \qquad
+  \frac{\partial L}{\partial W_1} = \delta_1\, x\T.
+  \label{eq:gradients}
+\end{equation}
+Two consequences follow:
+\begin{itemize}
+  \item \textbf{The gradient starts from the prediction error.} By
+    \eqref{eq:errors}, images that are already right with high confidence teach
+    almost nothing, and wrong ones dominate the update.
+  \item \textbf{The gradient of a weight is proportional to its input.} By
+    \eqref{eq:gradients}, if a pixel is always zero, its weights never change.
+\end{itemize}
+
+\subsection{Training}
+
+Stochastic gradient descent moves the parameters $\theta$ against the gradient of
+the mean loss of a batch $B$ of 64 images, with a learning rate $\eta = 0.1$:
+\begin{equation}
+  \theta \leftarrow \theta - \frac{\eta}{|B|} \sum_{i \in B} \nabla_\theta L_i(\theta).
+  \label{eq:sgd}
+\end{equation}
+The training goes through all the training images 5 times (5 epochs).
+
+\section{Results}
+
+Except where another seed is mentioned, the results are from the run with random
+seed 0, the default. It was also the best of the three seeds
+(Section~\ref{sec:seeds}).
+
+\subsection{Training}
+
+Both losses fall during the 5 epochs, and they stay close together
+(Figure~\ref{fig:training}). There is little overfitting so far, and more epochs
+would probably help. The final test loss is 0.0901. By \eqref{eq:loss}, the
+correct digit receives a probability of $e^{-0.0901} \approx 0.91$ (geometric
+mean), against 0.10 for a blind guess.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{training.pdf}
+  \caption{Losses (left) and validation accuracy (right) after each epoch.}
+  \label{fig:training}
+\end{figure}
+
+\subsection{Examples of predictions}
+
+Figure~\ref{fig:predictions} shows what the network answers for 12 test images.
+They were chosen by a rule, not by hand: the first six images of the test, and
+the six with the lowest confidence, which is the probability of the predicted
+digit.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{predictions.pdf}
+  \caption{Predictions for the first six test images (top) and for the six with
+    the lowest confidence (bottom). The bars show the probability of each digit,
+    and the black bar is the correct one.}
+  \label{fig:predictions}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Typical images are easy.} The first six are all correct, with
+    almost all the probability on a single digit.
+  \item \textbf{In difficult images, the probability is divided.} Only one of the
+    six is correct. The hesitation often makes sense: the second one, a narrow
+    and slanted 9, is divided almost equally between 1 and 9.
+  \item \textbf{The confidence is useful.} A real system could accept the
+    confident answers and send the others to a person.
+\end{itemize}
+
+\subsection{Results for each digit}
+
+The network gets 9,709 of the 10,000 test images right, and 291 wrong. The best
+digit is 0 (98.6\%) and the worst is 5 (94.4\%), which is also the least common
+one in the dataset (Table~\ref{tab:digits}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Test accuracy for each digit.}
+  \label{tab:digits}
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{lrrrrrrrrrr}
+    \toprule
+    Digit & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 \\
+    \midrule
+    Images & 980 & 1135 & 1032 & 1010 & 982 & 892 & 958 & 1028 & 974 & 1009 \\
+    Accuracy (\%) & 98.6 & 97.2 & 97.2 & 97.3 & 97.0 & 94.4 & 98.3 & 97.2 & 97.7 & 95.7 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:confusion} shows which digits are mistaken for which. The most
+common mistakes are 1 read as 8 (16 times), 5 read as 3 (15 times), 5 read as 6
+(13 times) and 4 read as 9 (12 times).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.58\linewidth]{confusion.pdf}
+  \caption{Confusion matrix of the test images. The diagonal has the correct
+    predictions, and the color shows only the mistakes.}
+  \label{fig:confusion}
+\end{figure}
+
+\subsection{Confident mistakes}
+
+Low confidence does not reveal every mistake. The wrong answers in
+Figure~\ref{fig:mistakes} have more than 97\% confidence. Some of these images
+are hard even for a person, but others are not, such as the 5 read as 8. Softmax
+always returns numbers that add up to 1, but nothing guarantees that they are
+reliable probabilities~\cite{guo2017}, above all for unusual handwriting.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{mistakes.pdf}
+  \caption{The 12 wrong predictions with the highest confidence.}
+  \label{fig:mistakes}
+\end{figure}
+
+\subsection{Does the second hidden layer help?}
+\label{sec:seeds}
+
+The first version of this study had a single hidden layer with 128 units, and
+101,770 parameters. Table~\ref{tab:seeds} compares the two networks with three
+random seeds. The seed changes the initial weights, the order of the images, and
+which ones are used for validation.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Test accuracy and test loss with one and two hidden layers.}
+  \label{tab:seeds}
+  \begin{tabular}{ccccc}
+    \toprule
+    & \multicolumn{2}{c}{One hidden layer} & \multicolumn{2}{c}{Two hidden layers} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+    Seed & Accuracy & Loss & Accuracy & Loss \\
+    \midrule
+    0 & 96.48\% & 0.1175 & 97.09\% & 0.0901 \\
+    1 & 96.43\% & 0.1208 & 95.63\% & 0.1406 \\
+    2 & 96.56\% & 0.1140 & 96.92\% & 0.0957 \\
+    \midrule
+    Mean & 96.49\% & 0.1174 & 96.55\% & 0.1088 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{There is no clear gain.} The second layer is better with two seeds
+    and worse with one, and the means are almost equal. With seed 0 alone, the
+    conclusion would have been that it helps.
+  \item \textbf{The results vary more.} An accuracy $q$ measured on
+    $n = 10{,}000$ images has a standard error of
+    $\sqrt{q(1-q)/n} \approx 0.17$ percentage points. The runs with two layers
+    differ by up to 1.46 points, so the difference comes from the training, not
+    from the size of the test.
+  \item \textbf{Seed 1 ended at a bad moment.} Its validation accuracy fell from
+    95.74\% to 94.82\% at epoch 4, and only recovered to 95.28\%, while the
+    training loss kept falling. In the test, it read 81 images of digit 9 as 4. A
+    learning rate that decreases during the training might avoid this, but it was
+    not tested.
+\end{itemize}
+
+\subsection{What the first layer learned}
+
+Each row of $W_1$ has one weight per pixel, so it can be drawn as an image
+(Figure~\ref{fig:weights}). In the center there are strokes and edges, learned
+from the data, although one of the units shows almost no pattern. The noise near
+the borders is what remains of the random initialization: 68 pixels are black in
+every training image, so, as \eqref{eq:gradients} predicts, their weights never
+move.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{weights.pdf}
+  \caption{Weights that connect the pixels to 16 of the 128 units of the first
+    hidden layer.}
+  \label{fig:weights}
+\end{figure}
+
+\section{Limits}
+
+\begin{itemize}
+  \item Three seeds are enough to show that the results vary, but not to measure
+    a small difference between the two networks.
+  \item The settings were not tuned, and 5 epochs may favor one of the networks.
+  \item The network treats each pixel as an independent input, and ignores which
+    ones are neighbors. Exercise 02 addresses this with convolutions, the idea
+    behind LeNet-5.
+\end{itemize}
+
+\begin{thebibliography}{9}
+  \bibitem{lecun1998}
+    Y.~LeCun, L.~Bottou, Y.~Bengio and P.~Haffner.
+    Gradient-based learning applied to document recognition.
+    \emph{Proceedings of the IEEE}, 86(11), 2278--2324, 1998.
+    \url{https://doi.org/10.1109/5.726791}
+  \bibitem{mnist}
+    Y.~LeCun, C.~Cortes and C.~J.~C.~Burges.
+    \emph{The MNIST database of handwritten digits}.
+    \url{https://yann.lecun.com/exdb/mnist}
+  \bibitem{goodfellow2016}
+    I.~Goodfellow, Y.~Bengio and A.~Courville.
+    \emph{Deep Learning}, chapter 6. MIT Press, 2016.
+    \url{https://www.deeplearningbook.org/}
+  \bibitem{guo2017}
+    C.~Guo, G.~Pleiss, Y.~Sun and K.~Q.~Weinberger.
+    On calibration of modern neural networks.
+    \emph{International Conference on Machine Learning}, 2017.
+    \url{https://arxiv.org/abs/1706.04599}
+\end{thebibliography}
+
+\end{document}

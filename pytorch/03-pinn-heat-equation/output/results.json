@@ -1,0 +1,28 @@
+{
+  "settings": {
+    "alpha": 0.1,
+    "steps": 5000,
+    "equation_points": 1000,
+    "condition_points": 200,
+    "condition_weight": 10.0,
+    "lr": 0.002,
+    "seed": 0
+  },
+  "device": "cpu",
+  "torch": "2.16.0+cu132",
+  "weights": 2241,
+  "pinn": {
+    "training_seconds": 47.9,
+    "relative_error": 0.0014777086006290093,
+    "largest_error": 0.0023234589025378227,
+    "largest_initial_error": 0.002261676825582859,
+    "largest_boundary_error": 0.0023234589025378227,
+    "largest_residual": 0.12814244627952576,
+    "error_bound": 0.13046590518206358
+  },
+  "finite_differences": {
+    "seconds": 0.163,
+    "relative_error": 4.9238345395973174e-05,
+    "largest_error": 4.2361742998819896e-05
+  }
+}
