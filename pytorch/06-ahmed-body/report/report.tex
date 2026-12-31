@@ -1,0 +1,499 @@
+% Report of exercise 06. The numbers come from ../output/results.json and
+% ../output/history.csv, from runs with other values of SPLIT and without the
+% slant angle, and from an analysis of the saved networks (bootstrap, spread of
+% the networks, and the two groups of cars).
+%
+% Build, from this folder (twice, to resolve the references):
+%   pdflatex --disable-installer -aux-directory=build report.tex
+
+\documentclass[11pt,a4paper]{article}
+\usepackage{academic-reports}
+
+\graphicspath{{../output/}}
+
+\newcommand{\Cd}{C_d}
+\newcommand{\Cl}{C_l}
+\newcommand{\net}{f_\theta}  % the network, with parameters theta
+
+\title{Predicting the drag of a simplified car}
+\subtitle{AI Studies, PyTorch exercise 06}
+\author{Rodrigo Peralta M.~Moreira, PhD}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Small neural networks learn the drag and lift of a simplified car, the Ahmed body,
+from 399 simulations of the public AhmedML dataset. The average of five networks has
+a mean error of 0.0115 in the drag coefficient, about 4\%, on 50 cars never seen
+before. This is about half the error of a quadratic model. The errors are not
+spread evenly: between 30° and 40° of slant, the drag jumps between two levels, and
+three cars in this region cause 76\% of the squared error. The networks draw a
+smooth curve through the jump, and agree with each other even where they are wrong.
+\end{abstract}
+
+\section{Case study}
+
+\subsection{The problem}
+
+How much drag does a car have? A simulation of the air flow can answer, but each one
+in this study took about 48 hours on 288 processor cores~\cite{ashton2024}. A
+\emph{surrogate model} learns from simulations already made, and then estimates new
+shapes in a fraction of a second.
+
+The shape is the \emph{Ahmed body}~\cite{ahmed1984}, a block with a rounded front and
+a slanted rear (Figure~\ref{fig:shapes}). It is much simpler than a real car, but its
+wake has some of the same features. The results are two numbers without
+unit, the drag and lift coefficients:
+\begin{equation}
+  \Cd = \frac{F_d}{\tfrac{1}{2} \rho V^2 A}, \qquad
+  \Cl = \frac{F_l}{\tfrac{1}{2} \rho V^2 A},
+  \label{eq:coefficients}
+\end{equation}
+where $F_d$ and $F_l$ are the forces, $\rho$ is the density of the air, $V$ is the
+speed and $A$ is the frontal area. Exercises 01, 02 and 04 chose a class. Here the
+answer is a quantity, which makes this a \emph{regression} problem.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{shapes.pdf}
+  \caption{Side view of six training cars, from the lowest to the highest drag. The
+    air comes from the left.}
+  \label{fig:shapes}
+\end{figure}
+
+\subsection{The data}
+
+AhmedML~\cite{ashton2024} has 500 variations of this body, all simulated with the same
+method, a hybrid of RANS and large-eddy simulation. The flow around the cars takes
+3~TB, but the dimensions and the coefficients are in two small tables. Six dimensions
+describe each shape (Table~\ref{tab:data}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Inputs and outputs, with their ranges in the 499 cars used.}
+  \label{tab:data}
+  \begin{tabular}{llr}
+    \toprule
+    & Quantity & Range \\
+    \midrule
+    Input  & Body length                   & 800 to 1,200 mm \\
+    Input  & Body height                   & 250 to 315 mm \\
+    Input  & Body width                    & 300 to 500 mm \\
+    Input  & Diameter of the front edges   & 160 to 240 mm \\
+    Input  & Length of the slanted surface & 86 to 314 mm \\
+    Input  & Slant angle                   & 6 to 70° \\
+    \midrule
+    Output & Drag coefficient, $\Cd$       & 0.23 to 0.50 \\
+    Output & Lift coefficient, $\Cl$       & $-0.19$ to 0.70 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The split is the official one: 400 cars for training, 50 for validation and 50 for the
+test. One training car has no dimensions in the table, which leaves 399. The dataset
+gives the coefficients in two versions. This study uses the one with the frontal area of
+each car in \eqref{eq:coefficients}, which separates the effect of the shape from the
+effect of the size.
+
+\subsection{Two groups of cars}
+\label{sec:groups}
+
+The slant angle has the strongest effect (Figure~\ref{fig:data}). Up to about 30°, drag
+and lift rise with it. Between 30° and 40° there are two separate groups: in one, both
+keep rising, and in the other, both are low. Above 41°, only the low group remains.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{data.pdf}
+  \caption{Drag and lift of the training cars. Each point is one simulation.}
+  \label{fig:data}
+\end{figure}
+
+This is the known critical angle of the Ahmed body, near 30°~\cite{ahmed1984}. Below it,
+the flow stays close to the slanted surface and strong vortices form at its sides, with
+low pressure that pulls the car back and up. Above it, the flow separates completely, and
+this effect is lost.
+
+The angle alone does not decide the group. Of the 99 training cars between 30° and 41°,
+42 have high lift and 57 have low lift, with an empty gap between them: no $\Cl$ is
+between 0.21 and 0.37. Always answering ``low'' is right for 58\% of these cars. A
+linear classifier, tested on one car at a time after fitting it to the others, is right
+for 66\% with the angle alone, and for 89\% with the six dimensions. On average, the
+cars of the high group have a longer slant and a narrower body. This agrees with
+experiments in which the flow separated at smaller angles on wider
+bodies~\cite{venning2015}.
+
+\subsection{What is a good result?}
+
+With $n$ test cars, predictions $\hat{y}_i$ and simulated values $y_i$, the two measures
+are the mean absolute error (MAE) and $R^2$:
+\begin{equation}
+  \text{MAE} = \frac{1}{n} \sum_i |\hat{y}_i - y_i|, \qquad
+  R^2 = 1 - \frac{\sum_i (\hat{y}_i - y_i)^2}{\sum_i (y_i - \bar{y})^2}.
+  \label{eq:measures}
+\end{equation}
+A perfect model has $R^2 = 1$, and one that always gives the mean of the test cars has
+$R^2 = 0$. The sum of squares makes $R^2$ sensitive to a few large errors, and the MAE
+much less.
+
+There is also a natural scale for the MAE. For the original body, the simulation differs
+from the wind tunnel by 0.014 in $\Cd$ (Section~\ref{sec:original}). If the
+network has a smaller error than this, it is no longer the main source of doubt.
+
+\section{Method}
+
+\subsection{Standardization}
+
+The inputs have different units and sizes: the angle is about 40, and the length about
+1,000. Each input is therefore standardized with its mean $\mu$ and standard deviation
+$\sigma$ in the training cars, and the same is done with the outputs:
+\begin{equation}
+  z_j = \frac{x_j - \mu_j}{\sigma_j}, \qquad
+  \hat{y}_k = \mu_k + \sigma_k\, \net(z)_k.
+  \label{eq:standardization}
+\end{equation}
+The validation and test cars are not used in these numbers, because that would give the
+model information about them.
+
+\subsection{Model}
+
+The network has two hidden layers with 64 units each, and 4,738 parameters
+(Table~\ref{tab:parameters}). The activation is the SiLU~\cite{elfwing2018},
+$a / (1 + e^{-a})$, similar to the ReLU but smooth. The output has no activation, because
+a coefficient can have any value.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parameters of the network: one weight per connection and one bias per
+    unit.}
+  \label{tab:parameters}
+  \begin{tabular}{llr}
+    \toprule
+    Layer & Calculation & Parameters \\
+    \midrule
+    First hidden layer  & $6 \times 64 + 64$  &   448 \\
+    Second hidden layer & $64 \times 64 + 64$ & 4,160 \\
+    Output              & $64 \times 2 + 2$   &   130 \\
+    \midrule
+    Total               &                     & 4,738 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Loss}
+
+The loss is the mean squared error of the two outputs, in standard deviations:
+\begin{equation}
+  L = \frac{1}{2n} \sum_{i=1}^{n} \sum_{k=1}^{2}
+      \left( \frac{\hat{y}_{ik} - y_{ik}}{\sigma_k} \right)^2.
+  \label{eq:loss}
+\end{equation}
+Without $\sigma_k$, the network would care almost only about the lift, which varies five
+times more than the drag. The scale is easy to read: always giving the training mean has a
+loss close to 1.
+
+This loss has a consequence for Section~\ref{sec:groups}. The prediction that minimizes
+the expected squared error is the mean of the possible values,
+\begin{equation}
+  \hat{y}(x) = \mathrm{E}[\, y \mid x \,].
+  \label{eq:conditionalmean}
+\end{equation}
+Where the model cannot tell which group a car belongs to, the best answer by this measure
+is between the two groups, where almost no car is.
+
+\subsection{Training}
+
+AdamW~\cite{loshchilov2019} makes the updates, with batches of 32 cars, a learning rate of
+0.01 and a weight decay of 0.1, for 200 epochs. The network that is kept is the one from
+the epoch with the lowest validation loss. These settings come from a trial of
+eight combinations, compared only on the validation cars. The test cars were not used for
+any choice.
+
+\subsection{Average of several networks}
+
+With so few cars, the result depends on the random seed, so five networks are trained,
+with seeds 0 to 4. For each car, let $f_m$ be the prediction of network $m$, and
+$\bar{f}$ the average of the $M$ networks. The error of the average obeys an
+exact identity~\cite{krogh1995}:
+\begin{equation}
+  (\bar{f} - y)^2 \;=\; \frac{1}{M} \sum_{m} (f_m - y)^2
+                  \;-\; \frac{1}{M} \sum_{m} (f_m - \bar{f})^2.
+  \label{eq:ensemble}
+\end{equation}
+The average is never worse than the typical network, in squared error, and the gain is
+exactly the spread between them. It cannot correct a mistake that all of them make.
+
+\subsection{Baselines}
+
+Three simple models show what can be done without a network: the mean of the training
+cars, a linear model, and a quadratic model with all the squares and products of two
+inputs, which has 28 coefficients per output. The last two are fitted by least squares,
+with no training loop.
+
+\section{Results}
+
+\subsection{Training}
+
+The validation loss falls quickly in the first 50 epochs, and then changes little, while
+the training loss keeps falling (Figure~\ref{fig:training}). This is overfitting, but a
+mild one: the validation loss does not rise much. The best epochs are between 52 and
+146.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.66\linewidth]{training.pdf}
+  \caption{Loss after each epoch. The lines are the median of the five networks, and the
+    bands go from the lowest to the highest.}
+  \label{fig:training}
+\end{figure}
+
+\subsection{Test cars}
+
+The average of the networks has about half the error of the quadratic model for the drag,
+and a third for the lift (Table~\ref{tab:results}). The linear model is worse than the
+mean for the drag, because the drag rises and then falls with the angle.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Errors on the 50 test cars.}
+  \label{tab:results}
+  \begin{tabular}{lrrrr}
+    \toprule
+    & \multicolumn{2}{c}{$\Cd$} & \multicolumn{2}{c}{$\Cl$} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+    Model & MAE & $R^2$ & MAE & $R^2$ \\
+    \midrule
+    Mean of the training cars & 0.0254 & $-0.06$ & 0.168 & 0.00 \\
+    Linear                    & 0.0302 & $-0.16$ & 0.128 & 0.27 \\
+    Quadratic                 & 0.0212 & 0.28    & 0.125 & 0.40 \\
+    \midrule
+    One network, lowest and highest MAE & 0.0108 to 0.0132 & & 0.044 to 0.052 & \\
+    One network, mean of five           & 0.0123 & 0.64 & 0.047 & 0.84 \\
+    Average of the five networks        & 0.0115 & 0.67 & 0.043 & 0.85 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Most predictions are good, and a few are bad}
+    (Figure~\ref{fig:predictions}). Half of the cars have an error below 0.0062 in $\Cd$.
+    Three of the 50 cause 76\% of the squared error. Without these three, $R^2$ would be
+    0.88.
+  \item \textbf{$R^2$ is very uncertain here.} Drawing the 50 test cars again, with
+    repetition, 10,000 times (bootstrap) gives a 95\% interval from $-0.18$ to 0.91 for the
+    $R^2$ of $\Cd$, because a few cars decide it. For the MAE, the interval is 0.0075 to
+    0.0166.
+  \item \textbf{The gain over the quadratic model is clear.} The same method gives an
+    interval of 0.004 to 0.015 for the reduction of the MAE of $\Cd$, which does not include
+    zero.
+  \item \textbf{The validation was too optimistic.} There, the same average has an $R^2$ of
+    0.90 for $\Cd$ and 0.94 for $\Cl$. The settings and the best epochs were chosen on
+    those cars, and chance also plays a part with two sets of only 50.
+  \item \textbf{Averaging helps a little.} By \eqref{eq:ensemble}, the mean squared error of
+    $\Cd$ falls from $4.48 \times 10^{-4}$ for a typical network to $4.11 \times 10^{-4}$,
+    or 8\%. Most of the error is common to the five networks.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{predictions.pdf}
+  \caption{Predictions of the average of the networks, and simulated values, for the test
+    cars.}
+  \label{fig:predictions}
+\end{figure}
+
+\subsection{Where the errors are}
+
+The large errors are near the jump (Table~\ref{tab:angles} and Figure~\ref{fig:errors}).
+The three worst cars have slant angles of 40.0°, 37.6° and 36.3°. The first two belong to
+the low group, and the network predicts too much drag. The third belongs to the high
+group, and the network predicts too little. The three
+predictions, from 0.378 to 0.384, are between the averages of the two groups, 0.291 and
+0.404, as \eqref{eq:conditionalmean} suggests.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Mean absolute error of the average of the networks, by slant angle. The worst
+    car, with 40.0°, is in the last row.}
+  \label{tab:angles}
+  \begin{tabular}{lrrr}
+    \toprule
+    Slant angle & Test cars & $\Cd$ & $\Cl$ \\
+    \midrule
+    Less than 25° & 16 & 0.005 & 0.024 \\
+    25° to 40°    & 15 & 0.019 & 0.083 \\
+    40° or more   & 19 & 0.011 & 0.028 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{errors.pdf}
+  \caption{Error of each test car: prediction minus simulation.}
+  \label{fig:errors}
+\end{figure}
+
+\textbf{Agreement between the networks is not a guarantee.} For the worst car, the five
+predictions of $\Cd$ are between 0.355 and 0.402, and the simulation gives 0.290. The
+simulated $\Cd$ is between the lowest and the highest prediction for only 22 of the 50
+cars. The spread shows the effect of the seed, but not of what all the networks have in
+common: the same data, the same smooth model and the same loss.
+
+\subsection{The original body}
+\label{sec:original}
+
+The original Ahmed body, with a slant of 25°, is not among the 499 cars. The paper of the
+dataset has its coefficients, from a simulation with the same type of mesh and from an
+experiment~\cite{meile2011}, which gives one more test (Table~\ref{tab:original}). The
+drag is very close to the simulation. The lift is 0.023 above it.
+
+\begin{table}[htbp]
+  \centering
+  \caption{The original body. The simulation and the experiment are quoted
+    from~\cite{ashton2024}.}
+  \label{tab:original}
+  \begin{tabular}{lrr}
+    \toprule
+    & $\Cd$ & $\Cl$ \\
+    \midrule
+    Average of the networks & 0.284 & 0.366 \\
+    Simulation              & 0.285 & 0.343 \\
+    Experiment              & 0.299 & 0.345 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Changing only the slant angle, the networks give a curve that no single simulation shows
+(Figure~\ref{fig:sweep}). The drag has a peak of 0.387 at 34°, and the lift a peak of 0.49
+at 32°. The rise and the fall agree with the physics, but the fall takes several degrees,
+where the data suggest a jump. The narrow band does not mean that this part is
+reliable.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\linewidth]{slant_sweep.pdf}
+  \caption{Predictions for the original body, changing only the slant angle. The band goes
+    from the lowest to the highest network.}
+  \label{fig:sweep}
+\end{figure}
+
+\subsection{From coefficients to forces}
+
+The force and the power needed to overcome the drag follow from known formulas, so the
+network does not have to learn them:
+\begin{equation}
+  F_d = \tfrac{1}{2} \rho V^2 \Cd A, \qquad P = F_d V.
+  \label{eq:force}
+\end{equation}
+For the original body, $A = 0.112$~m$^2$. In air with $\rho = 1.2$~kg/m$^3$ and at 40~m/s, the
+prediction gives $F_d = 30.5$~N and $P = 1.2$~kW. This speed was chosen because it gives the
+Reynolds number of the simulations, 2.78 million based on the length. The formulas are proportional to
+$\Cd$, so an error of 4\% in the coefficient is also an error of 4\% in the force and in
+the power.
+
+\subsection{How many simulations are needed?}
+
+Each simulation is expensive, so the number of cars matters. The dataset has smaller
+training sets, with the same validation and test cars (Table~\ref{tab:size}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{MAE on the same 50 test cars, by number of training cars. The networks are the
+    average of five.}
+  \label{tab:size}
+  \begin{tabular}{rrrrr}
+    \toprule
+    & \multicolumn{2}{c}{$\Cd$} & \multicolumn{2}{c}{$\Cl$} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+    Training cars & Quadratic & Networks & Quadratic & Networks \\
+    \midrule
+     11 & 0.1008 & 0.0371 & 0.156 & 0.155 \\
+     66 & 0.0377 & 0.0213 & 0.156 & 0.086 \\
+    132 & 0.0238 & 0.0138 & 0.126 & 0.047 \\
+    399 & 0.0212 & 0.0115 & 0.125 & 0.043 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{With 11 cars, nothing works.} The networks are worse for the drag than the
+    mean of these 11 cars, which has a MAE of 0.0350.
+  \item \textbf{Most of the gain comes early.} From 66 to 132 cars, the error of $\Cd$ falls
+    by 35\%. From 132 to 399, three times more simulations, it falls by only 17\%.
+  \item \textbf{More cars at random may not be the best use of the time.} New simulations
+    between 30° and 40° would probably help more, because the errors are there. This was not
+    tested.
+\end{itemize}
+
+\subsection{Two harder tests}
+
+\begin{itemize}
+  \item \textbf{The cars with the most drag.} Another official split keeps for the test the
+    100 cars with the highest drag force, which combines $\Cd$ and size. The MAE of $\Cd$
+    rises to 0.039, more than three times larger, and $R^2$ is $-0.02$. The predictions are
+    0.038 too low on average, and none is above 0.376, although the test cars reach 0.499.
+    The networks are still better than the quadratic model (0.053), but not good enough to be
+    useful. Only 14 of the 100 cars have a $\Cd$ above all the training cars, so the problem
+    is not only the range: the training has few examples of the high group.
+  \item \textbf{Without the slant angle.} If the angle is hidden, the MAE of $\Cd$ is 0.030,
+    worse than always giving the mean. The other five dimensions say little without the
+    angle.
+\end{itemize}
+
+\section{Limits}
+
+\begin{itemize}
+  \item \textbf{The network learns the simulation, not reality.} No training can remove the
+    difference between the simulation and the experiment.
+  \item \textbf{One flow condition.} All the simulations have the same speed and viscosity.
+    The coefficients may be different at other Reynolds numbers.
+  \item \textbf{One family of shapes.} Nothing here says how the model would do with a real
+    car.
+  \item \textbf{A smooth model for a jump.} A classifier for the group, followed by one
+    network for each group, would respect the two levels. It is the natural next step,
+    because a linear classifier is already right for 89\% of the cars between 30° and 41°.
+\end{itemize}
+
+\begin{thebibliography}{9}
+  \bibitem{ashton2024}
+    N.~Ashton, D.~C.~Maddix, S.~Gundry and P.~M.~Shabestari.
+    AhmedML: High-Fidelity Computational Fluid Dynamics Dataset for Incompressible,
+    Low-Speed Bluff Body Aerodynamics.
+    \emph{arXiv}, 2024.
+    \url{https://arxiv.org/abs/2407.20801}.
+    Dataset, under the licence CC BY-SA 4.0: \url{https://doi.org/10.57967/hf/5002}
+  \bibitem{ahmed1984}
+    S.~R.~Ahmed, G.~Ramm and G.~Faltin.
+    Some salient features of the time-averaged ground vehicle wake.
+    \emph{SAE Technical Paper} 840300, 1984.
+    \url{https://doi.org/10.4271/840300}
+  \bibitem{venning2015}
+    J.~Venning, D.~Lo Jacono, D.~Burton, M.~Thompson and J.~Sheridan.
+    The effect of aspect ratio on the wake of the Ahmed body.
+    \emph{Experiments in Fluids}, 56, 126, 2015.
+    \url{https://doi.org/10.1007/s00348-015-1996-5}
+  \bibitem{elfwing2018}
+    S.~Elfwing, E.~Uchibe and K.~Doya.
+    Sigmoid-weighted linear units for neural network function approximation in
+    reinforcement learning.
+    \emph{Neural Networks}, 107, 3--11, 2018.
+    \url{https://doi.org/10.1016/j.neunet.2017.12.012}
+  \bibitem{loshchilov2019}
+    I.~Loshchilov and F.~Hutter.
+    Decoupled weight decay regularization.
+    \emph{International Conference on Learning Representations}, 2019.
+    \url{https://arxiv.org/abs/1711.05101}
+  \bibitem{krogh1995}
+    A.~Krogh and J.~Vedelsby.
+    Neural network ensembles, cross validation, and active learning.
+    \emph{Advances in Neural Information Processing Systems}, 7, 1994.
+  \bibitem{meile2011}
+    W.~Meile, G.~Brenn, A.~Reppenhagen, B.~Lechner and A.~Fuchs.
+    Experiments and numerical simulations on the aerodynamics of the Ahmed body.
+    \emph{CFD Letters}, 3(1), 32--39, 2011.
+\end{thebibliography}
+
+\end{document}

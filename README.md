@@ -1,8 +1,8 @@
 # AI studies
 
-Learn PyTorch step by step, with six exercises that go from the first tensor to a small GPT. Each one has commented code, the results of a real run and experiments to try.
+Learn PyTorch step by step, with seven exercises that go from the first tensor to a small GPT and a model that predicts the drag of a car. Each one has commented code, the results of a real run and experiments to try.
 
-They are for people who know Python and want to understand what happens inside a neural network. Exercises 01 to 05 also have a report in PDF, with the theory and a longer discussion of the results.
+They are for people who know Python and want to understand what happens inside a neural network. Exercises 01 to 06 also have a report in PDF, with the theory and a longer discussion of the results.
 
 ## Exercises
 
@@ -16,6 +16,7 @@ Each exercise uses ideas from the previous ones, so it is best to follow the ord
 | [03. PINN for the heat equation](pytorch/03-pinn-heat-equation/) | Solves a differential equation, with no dataset | 0.15% relative error | [PDF](pytorch/03-pinn-heat-equation/report/report.pdf) |
 | [04. Transfer learning](pytorch/04-transfer-learning/) | Tells ants from bees with 238 training photos | 95% test accuracy, against 64% from random weights | [PDF](pytorch/04-transfer-learning/report/report.pdf) |
 | [05. Mini-GPT](pytorch/05-mini-gpt/) | Writes text in the style of Machado de Assis | Real words and short expressions, but no meaning yet | [PDF](pytorch/05-mini-gpt/report/report.pdf) |
+| [06. Drag of a simplified car](pytorch/06-ahmed-body/) | Predicts drag and lift from the shape, after learning from 399 simulations | Average error of 4% for the drag coefficient | [PDF](pytorch/06-ahmed-body/report/report.pdf) |
 
 ![Heat equation exercise: exact solution, neural network and the difference between them](pytorch/03-pinn-heat-equation/output/solution.png)
 

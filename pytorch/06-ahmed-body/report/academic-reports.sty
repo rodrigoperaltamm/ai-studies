@@ -1,0 +1,77 @@
+% Style for academic reports in LaTeX: Palatino, black only, with a short thick
+% bar above the title and above each page number.
+%
+% Use, with pdfLaTeX:
+%   \documentclass[11pt,a4paper]{article}
+%   \usepackage{academic-reports}
+%
+% This file is copied into each report. Do not change a copy: change the original,
+% in the academic-reports repository.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{academic-reports}[2026/12/30 v1.0.0 Style for academic reports]
+
+% Page and text
+\RequirePackage[T1]{fontenc}
+\RequirePackage[utf8]{inputenc}
+\RequirePackage[margin=2.5cm]{geometry}
+\RequirePackage{amsmath}
+\RequirePackage{newpxtext,newpxmath}  % Palatino, formulas included
+\RequirePackage{microtype}
+\providecommand{\MT@suspend@tagging}{}  % lets a new microtype work with a LaTeX of 2020
+\RequirePackage{xcolor}
+
+% The mark: a bar of the given width and thickness
+\newcommand{\AR@bar}[2]{\rule{#1}{#2}}
+
+% Title: bar, title, subtitle (optional), author and date (\date{} removes it)
+\newcommand{\AR@subtitle}{}
+\newcommand{\subtitle}[1]{\renewcommand{\AR@subtitle}{#1}}
+\renewcommand{\maketitle}{%
+  \begingroup
+    \raggedright
+    \def\and{\unskip, }%  more than one author
+    \noindent\AR@bar{1.4cm}{2.4pt}\par\vspace{10pt}%
+    {\LARGE\bfseries\@title\par}%
+    \ifx\AR@subtitle\@empty\else\vspace{5pt}{\large\itshape\AR@subtitle\par}\fi
+    \vspace{12pt}%
+    {\@author\ifx\@date\@empty\else\enspace\textcolor[gray]{0.7}{|}\enspace\@date\fi\par}%
+    \@thanks
+  \endgroup
+  \vspace{18pt}%
+  \@afterindentfalse\@afterheading}
+
+% The label follows the language of babel
+\renewenvironment{abstract}
+  {\par\small\noindent\textbf{\abstractname.}\enspace\ignorespaces}
+  {\par\vspace{6pt}}
+
+% Headings
+\RequirePackage{titlesec}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalsize\itshape}{\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}[runin]{\normalsize\itshape}{\thesubsubsection}{0.8em}{}[.]
+
+% Page number, at the left, under a small bar
+\RequirePackage{fancyhdr}
+\setlength{\headheight}{14pt}
+\renewcommand{\headrulewidth}{0pt}
+\fancyhf{}
+\fancyfoot[L]{\parbox{\textwidth}{\raggedright\AR@bar{0.7cm}{1.2pt}\\[1pt]\small\thepage}}
+\AtBeginDocument{\setlength{\headwidth}{\textwidth}}
+\pagestyle{fancy}
+
+% Lists, tables and figures
+\RequirePackage{enumitem}
+\setlist{itemsep=2pt,topsep=4pt,parsep=0pt}
+\RequirePackage{booktabs}
+\RequirePackage{graphicx}
+\RequirePackage[font=small,labelfont=bf]{caption}
+
+% Let figures share pages with the text, instead of moving to pages of their own
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.85}
+
+% Links work, but look like the text. The PDF properties get the title and the author.
+\RequirePackage[hidelinks,pdfusetitle]{hyperref}
